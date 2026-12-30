@@ -1,0 +1,93 @@
+// KEYSTONE studio — IFC4 file writer (plain STEP text). Plan y (south) becomes IFC -Y (north up).
+import { extendedWalls, openingsOf, slabFor, wallH, WALL_TYPES, foundations } from './model.js';
+
+export function writeIFC(P) {
+  const L = []; let n = 0;
+  const id = () => '#' + (++n);
+  const put = s => { const i = id(); L.push(i + '=' + s + ';'); return i };
+  const f = v => { const s = (Math.round(v * 1e5) / 1e5).toString(); return s.includes('.') || s.includes('e') ? s : s + '.' };
+  const str = s => "'" + String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/[^\x20-\x7e]/g, '?') + "'";
+  const C = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$';
+  const guid = () => { let g = C[Math.floor(Math.random() * 4)]; for (let i = 0; i < 21; i++) g += C[Math.floor(Math.random() * 64)]; return str(g) };
+  const pt = (x, y, z) => put(z === undefined ? `IFCCARTESIANPOINT((${f(x)},${f(y)}))` : `IFCCARTESIANPOINT((${f(x)},${f(y)},${f(z)}))`);
+  const dir = (x, y, z) => put(z === undefined ? `IFCDIRECTION((${f(x)},${f(y)}))` : `IFCDIRECTION((${f(x)},${f(y)},${f(z)}))`);
+
+  const person = put(`IFCPERSON($,${str('KEYSTONE user')},$,$,$,$,$,$)`);
+  const org = put(`IFCORGANIZATION($,${str('KEYSTONE')},$,$,$)`);
+  const po = put(`IFCPERSONANDORGANIZATION(${person},${org},$)`);
+  const app = put(`IFCAPPLICATION(${org},${str('1.0')},${str('KEYSTONE BIM')},${str('KEYSTONE')})`);
+  const oh = put(`IFCOWNERHISTORY(${po},${app},$,.ADDED.,$,$,$,${Math.floor(Date.now() / 1000)})`);
+  const Z = dir(0, 0, 1), X = dir(1, 0, 0), O = pt(0, 0, 0);
+  const wcs = put(`IFCAXIS2PLACEMENT3D(${O},${Z},${X})`);
+  const ctx = put(`IFCGEOMETRICREPRESENTATIONCONTEXT($,${str('Model')},3,1.E-05,${wcs},$)`);
+  const body = put(`IFCGEOMETRICREPRESENTATIONSUBCONTEXT(${str('Body')},${str('Model')},*,*,*,*,${ctx},$,.MODEL_VIEW.,$)`);
+  const u1 = put(`IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)`), u2 = put(`IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.)`), u3 = put(`IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.)`), u4 = put(`IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.)`);
+  const units = put(`IFCUNITASSIGNMENT((${u1},${u2},${u3},${u4}))`);
+  const proj = put(`IFCPROJECT(${guid()},${oh},${str(P.name)},$,$,$,$,(${ctx}),${units})`);
+  const place = (rel, x, y, z, rx = 1, ry = 0) => { const a = put(`IFCAXIS2PLACEMENT3D(${pt(x, y, z)},${Z},${rx === 1 && ry === 0 ? X : dir(rx, ry, 0)})`); return put(`IFCLOCALPLACEMENT(${rel || '$'},${a})`) };
+  const sitePl = place(null, 0, 0, 0);
+  const site = put(`IFCSITE(${guid()},${oh},${str('Site')},$,$,${sitePl},$,$,.ELEMENT.,$,$,$,$,$)`);
+  const bldPl = place(sitePl, 0, 0, 0);
+  const bld = put(`IFCBUILDING(${guid()},${oh},${str(P.name)},$,$,${bldPl},$,$,.ELEMENT.,$,$,$)`);
+  put(`IFCRELAGGREGATES(${guid()},${oh},$,$,${proj},(${site}))`);
+  put(`IFCRELAGGREGATES(${guid()},${oh},$,$,${site},(${bld}))`);
+
+  // extruded rectangle, profile centred at (cx,cy) in the placement's XY, from z0 up by depth
+  const box = (xd, yd, depth, cx, cy, z0) => {
+    const pp = put(`IFCAXIS2PLACEMENT2D(${pt(cx, cy)},$)`);
+    const prof = put(`IFCRECTANGLEPROFILEDEF(.AREA.,$,${pp},${f(xd)},${f(yd)})`);
+    const sp = put(`IFCAXIS2PLACEMENT3D(${pt(0, 0, z0)},$,$)`);
+    return put(`IFCEXTRUDEDAREASOLID(${prof},${sp},${Z},${f(depth)})`);
+  };
+  const shape = solids => { const r = put(`IFCSHAPEREPRESENTATION(${body},${str('Body')},${str('SweptSolid')},(${solids.join(',')}))`); return put(`IFCPRODUCTDEFINITIONSHAPE($,$,(${r}))`) };
+  const pset = (el, name, props) => { const ps = Object.entries(props).map(([k, v]) => put(`IFCPROPERTYSINGLEVALUE(${str(k)},$,${typeof v === 'number' ? `IFCREAL(${f(v)})` : typeof v === 'boolean' ? `IFCBOOLEAN(.${v ? 'T' : 'F'}.)` : `IFCLABEL(${str(v)})`},$)`));
+    const s = put(`IFCPROPERTYSET(${guid()},${oh},${str(name)},$,(${ps.join(',')}))`); put(`IFCRELDEFINESBYPROPERTIES(${guid()},${oh},$,$,(${el}),${s})`) };
+
+  const storeys = [];
+  const lvls = [...P.levels].sort((a, b) => a.elev - b.elev);
+  lvls.forEach((lv, li) => {
+    const stPl = place(bldPl, 0, 0, lv.elev);
+    const st = put(`IFCBUILDINGSTOREY(${guid()},${oh},${str(lv.name)},$,$,${stPl},$,$,.ELEMENT.,${f(lv.elev)})`);
+    storeys.push(st); const inside = [];
+    for (const e of extendedWalls(P, lv.id)) {
+      const w = e.w, h = wallH(P, w);
+      const pl = place(stPl, e.ax, -e.ay, 0, e.ux, -e.uy);
+      const wall = put(`IFCWALL(${guid()},${oh},${str(WALL_TYPES[w.type]?.name || 'Wall')},$,$,${pl},${shape([box(e.len, w.t, h, e.len / 2, 0, 0)])},$,.STANDARD.)`);
+      inside.push(wall); pset(wall, 'Pset_WallCommon', { Reference: WALL_TYPES[w.type]?.name || 'Wall', LoadBearing: w.type === 'rc250' });
+      for (const o of openingsOf(P, w.id)) {
+        const opl = place(pl, e.eA + o.off, 0, o.sill);
+        const hh = Math.min(o.h, h - o.sill);
+        const op = put(`IFCOPENINGELEMENT(${guid()},${oh},${str('Opening')},$,$,${opl},${shape([box(o.w, w.t + 0.1, hh, 0, 0, 0)])},$,.OPENING.)`);
+        put(`IFCRELVOIDSELEMENT(${guid()},${oh},$,$,${wall},${op})`);
+        const fpl = place(opl, 0, 0, 0);
+        const fill = o.kind === 'door'
+          ? put(`IFCDOOR(${guid()},${oh},${str('Door ' + Math.round(o.w * 1000) + ' x ' + Math.round(o.h * 1000))},$,$,${fpl},${shape([box(o.w, 0.05, hh, 0, 0, 0)])},$,${f(hh)},${f(o.w)},.DOOR.,.SINGLE_SWING_LEFT.,$)`)
+          : put(`IFCWINDOW(${guid()},${oh},${str('Window ' + Math.round(o.w * 1000) + ' x ' + Math.round(o.h * 1000))},$,$,${fpl},${shape([box(o.w, 0.05, hh, 0, 0, 0)])},$,${f(hh)},${f(o.w)},.WINDOW.,.SINGLE_PANEL.,$)`);
+        put(`IFCRELFILLSELEMENT(${guid()},${oh},$,$,${op},${fill})`); inside.push(fill);
+      }
+    }
+    for (const c of P.columns.filter(c => c.lv === lv.id)) {
+      const cpl = place(stPl, c.x, -c.y, 0);
+      inside.push(put(`IFCCOLUMN(${guid()},${oh},${str('Column ' + Math.round(c.s * 1000) + ' x ' + Math.round(c.s * 1000))},$,$,${cpl},${shape([box(c.s, c.s, lv.height, 0, 0, 0)])},$,.COLUMN.)`));
+    }
+    const rects = slabFor(P, lv.id), t = P.settings?.slabT || 0.15;
+    if (rects.length) {
+      const spl = place(stPl, 0, 0, 0);
+      inside.push(put(`IFCSLAB(${guid()},${oh},${str(li === 0 ? 'Ground floor slab' : lv.name + ' floor slab')},$,$,${spl},${shape(rects.map(r => box(r.x1 - r.x0, r.z1 - r.z0, t, (r.x0 + r.x1) / 2, -(r.z0 + r.z1) / 2, -t)))},$,.FLOOR.)`));
+      if (li === lvls.length - 1 && P.settings?.roofSlab !== false) {
+        const rpl = place(stPl, 0, 0, lv.height);
+        inside.push(put(`IFCSLAB(${guid()},${oh},${str('Roof slab')},$,$,${rpl},${shape(rects.map(r => box(r.x1 - r.x0, r.z1 - r.z0, t, (r.x0 + r.x1) / 2, -(r.z0 + r.z1) / 2, 0)))},$,.ROOF.)`));
+      }
+    }
+    if (li === 0) { const F = foundations(P); if (F.s.on !== false) {
+      for (const t of F.strips) { const pl = place(stPl, t.ax, -t.ay, 0, t.ux, -t.uy); const ft = put(`IFCFOOTING(${guid()},${oh},${str(t.mark + ' strip footing ' + Math.round(t.fw * 1000) + ' x ' + Math.round(t.fd * 1000))},$,$,${pl},${shape([box(t.len, t.fw, t.fd, t.len / 2, 0, t.bot - lv.elev)])},${str(t.mark)},.STRIP_FOOTING.)`); inside.push(ft) }
+      for (const p of F.pads) { const pl = place(stPl, p.c.x, -p.c.y, 0); inside.push(put(`IFCFOOTING(${guid()},${oh},${str(p.mark + ' pad footing ' + Math.round(p.pw * 1000) + ' x ' + Math.round(p.pw * 1000) + ' x ' + Math.round(p.pd * 1000))},$,$,${pl},${shape([box(p.pw, p.pw, p.pd, 0, 0, p.bot - lv.elev)])},${str(p.mark)},.PAD_FOOTING.)`)) }
+    } }
+    if (inside.length) put(`IFCRELCONTAINEDINSPATIALSTRUCTURE(${guid()},${oh},$,$,(${inside.join(',')}),${st})`);
+  });
+  if (storeys.length) put(`IFCRELAGGREGATES(${guid()},${oh},$,$,${bld},(${storeys.join(',')}))`);
+  const ts = new Date().toISOString().slice(0, 19);
+  return ['ISO-10303-21;', 'HEADER;', "FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');",
+    `FILE_NAME(${str((P.name || 'model') + '.ifc')},'${ts}',(${str('KEYSTONE user')}),(${str('KEYSTONE')}),'KEYSTONE BIM','KEYSTONE BIM','');`,
+    "FILE_SCHEMA(('IFC4'));", 'ENDSEC;', 'DATA;', ...L, 'ENDSEC;', 'END-ISO-10303-21;'].join('\n');
+}

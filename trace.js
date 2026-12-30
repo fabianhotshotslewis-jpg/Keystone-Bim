@@ -1,0 +1,202 @@
+// KEYSTONE BIM — auto-trace walls, openings and columns from vector (CAD-exported) PDF plans.
+// Works for any drawing: wall line weight, thickness range and opening sizes are detected or set, not hard-coded.
+
+const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+const ap = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+
+// Pull every stroked straight segment (with its true line weight) and every stroked curve out of a PDF page.
+// Coordinates come back in viewport units at scale 1 (PDF points, y down) — the same units the Drawings tab uses.
+export async function extract(page, OPS) {
+  const vp = page.getViewport({ scale: 1 }); const VT = vp.transform;
+  const ol = await page.getOperatorList();
+  let ctm = [1, 0, 0, 1, 0, 0], lw = 1; const stack = [];
+  let path = [], curves = []; const segs = [], arcs = [];
+  const S = { [OPS.stroke]: 1, [OPS.closeStroke]: 1, [OPS.fillStroke]: 1, [OPS.eoFillStroke]: 1, [OPS.closeFillStroke]: 1, [OPS.closeEOFillStroke]: 1 };
+  const F = { [OPS.fill]: 1, [OPS.eoFill]: 1, [OPS.endPath]: 1 };
+  for (let i = 0; i < ol.fnArray.length; i++) {
+    const fn = ol.fnArray[i], a = ol.argsArray[i];
+    if (fn === OPS.save) stack.push([ctm, lw]);
+    else if (fn === OPS.restore) { const s = stack.pop(); if (s) [ctm, lw] = s }
+    else if (fn === OPS.transform) ctm = mul(ctm, a);
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push([ctm, lw]); if (a && a[0]) ctm = mul(ctm, a[0]) }
+    else if (fn === OPS.paintFormXObjectEnd) { const s = stack.pop(); if (s) [ctm, lw] = s }
+    else if (fn === OPS.setLineWidth) lw = a[0];
+    else if (fn === OPS.constructPath) {
+      const [ops, args] = a; let x = 0, y = 0, sx = 0, sy = 0;
+      const M = mul(VT, ctm);
+      for (let k = 0, j = 0; k < ops.length; k++) {
+        const o = ops[k] | 0;
+        if (o === OPS.moveTo) { x = sx = args[j++]; y = sy = args[j++] }
+        else if (o === OPS.lineTo) { const nx = args[j++], ny = args[j++]; path.push([ap(M, x, y), ap(M, nx, ny)]); x = nx; y = ny }
+        else if (o === OPS.rectangle) { const rx = args[j++], ry = args[j++], w = args[j++], h = args[j++];
+          const p = [[rx, ry], [rx + w, ry], [rx + w, ry + h], [rx, ry + h]].map(q => ap(M, q[0], q[1]));
+          for (let q = 0; q < 4; q++) path.push([p[q], p[(q + 1) % 4]]); x = sx = rx; y = sy = ry }
+        else if (o === OPS.curveTo) { const e = ap(M, args[j + 4], args[j + 5]); curves.push([ap(M, x, y), e, ap(M, args[j], args[j + 1])]); x = args[j + 4]; y = args[j + 5]; j += 6 }
+        else if (o === OPS.curveTo2 || o === OPS.curveTo3) { const e = ap(M, args[j + 2], args[j + 3]); curves.push([ap(M, x, y), e, e]); x = args[j + 2]; y = args[j + 3]; j += 4 }
+        else if (o === OPS.closePath) { if (x !== sx || y !== sy) path.push([ap(M, x, y), ap(M, sx, sy)]); x = sx; y = sy }
+      }
+    }
+    else if (S[fn]) { const w = lw * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) * Math.abs(VT[0] || VT[1]);
+      for (const s of path) segs.push({ x0: s[0][0], y0: s[0][1], x1: s[1][0], y1: s[1][1], w: Math.round(w * 100) / 100 });
+      for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) });
+      path = []; curves = [] }
+    else if (F[fn]) { path = []; curves = [] }
+  }
+  return { segs, arcs };
+}
+
+// Line weights inside a box, heaviest first, with how much line each carries (in metres) — the wall weight is usually the heaviest busy one.
+export function weights(data, box, mpu) {
+  const g = {};
+  for (const s of inBox(data.segs, box)) { const L = Math.hypot(s.x1 - s.x0, s.y1 - s.y0) * mpu; (g[s.w] || (g[s.w] = { w: s.w, n: 0, len: 0 })).n++; g[s.w].len += L }
+  return Object.values(g).sort((a, b) => b.w - a.w);
+}
+export const autoWeight = ws => (ws.find(x => x.n >= 12 && x.len >= 15) || ws[0])?.w;
+const inBox = (segs, b) => { if (!b) return segs; const x0 = Math.min(b.x0, b.x1), x1 = Math.max(b.x0, b.x1), y0 = Math.min(b.y0, b.y1), y1 = Math.max(b.y0, b.y1);
+  return segs.filter(s => Math.min(s.x0, s.x1) >= x0 && Math.max(s.x0, s.x1) <= x1 && Math.min(s.y0, s.y1) >= y0 && Math.max(s.y0, s.y1) <= y1) };
+
+// Find walls (pairs of parallel heavy lines a wall-thickness apart), then openings and columns in the gaps between wall runs.
+// Returns everything in metres, plan x to the right and z down the sheet, measured from the box's top-left corner.
+export function detect(data, box, mpu, o = {}) {
+  const tMin = o.tMin ?? 0.075, tMax = o.tMax ?? 0.32, w = o.weight, wTol = o.weightTol ?? 0.06;
+  const ox = Math.min(box.x0, box.x1), oy = Math.min(box.y0, box.y1);
+  // 1. heavy segments in metres, bucketed by direction
+  const lines = [];
+  for (const s of inBox(data.segs, box)) {
+    if (w != null && Math.abs(s.w - w) > wTol) continue;
+    const x0 = (s.x0 - ox) * mpu, y0 = (s.y0 - oy) * mpu, x1 = (s.x1 - ox) * mpu, y1 = (s.y1 - oy) * mpu, L = Math.hypot(x1 - x0, y1 - y0);
+    if (L < 0.03) continue;
+    let ang = Math.atan2(y1 - y0, x1 - x0); if (ang < 0) ang += Math.PI; if (ang >= Math.PI - 1e-6) ang -= Math.PI;
+    const deg = Math.round(ang * 180 / Math.PI) % 180; const th = deg * Math.PI / 180, c = Math.cos(th), sn = Math.sin(th);
+    // u along the wall direction, v across it
+    const u0 = x0 * c + y0 * sn, u1 = x1 * c + y1 * sn, v = (-x0 * sn + y0 * c + -x1 * sn + y1 * c) / 2;
+    lines.push({ deg, a: Math.min(u0, u1), b: Math.max(u0, u1), v });
+  }
+  const byDeg = {}; for (const l of lines) (byDeg[l.deg] || (byDeg[l.deg] = [])).push(l);
+  const walls = [];
+  for (const [deg, ls] of Object.entries(byDeg)) {
+    // 2. merge collinear touching pieces
+    ls.sort((p, q) => p.v - q.v || p.a - q.a); const m = [];
+    for (const l of ls) { const last = m[m.length - 1]; if (last && Math.abs(last.v - l.v) < 0.004 && l.a <= last.b + 0.01) last.b = Math.max(last.b, l.b); else m.push({ ...l }) }
+    // 3. pair faces, nearest partners first, each face side used once along its length
+    const cand = [];
+    for (let i = 0; i < m.length; i++) for (let j = i + 1; j < m.length; j++) { const d = m[j].v - m[i].v; if (d > tMax) break; if (d < tMin) continue;
+      const a = Math.max(m[i].a, m[j].a), b = Math.min(m[i].b, m[j].b); if (b - a > 0.08) cand.push({ i, j, d, a, b }) }
+    cand.sort((p, q) => p.d - q.d);
+    const up = m.map(() => []), dn = m.map(() => []);
+    for (const c of cand) { let parts = [[c.a, c.b]]; parts = sub(sub(parts, up[c.i]), dn[c.j]);
+      for (const [a, b] of parts) if (b - a > 0.08) { walls.push({ deg: +deg, a, b, v: m[c.i].v + c.d / 2, t: c.d }); up[c.i].push([a, b]); dn[c.j].push([a, b]) } }
+  }
+  // 4. runs of the same wall line: join tiny slivers, read gaps as columns or openings
+  const runs = {}; for (const wl of walls) { const k = wl.deg + '|' + Math.round(wl.v * 50) + '|' + Math.round(wl.t * 100); (runs[k] || (runs[k] = [])).push(wl) }
+  const out = { walls: [], openings: [], columns: [] };
+  const arcs = (data.arcs || []).map(r => ({ x: (r.x - ox) * mpu, z: (r.y - oy) * mpu, r: r.r * mpu }));
+  const colMax = o.colMax ?? 0.62, openMin = o.openMin ?? 0.55, openMax = o.openMax ?? 6;
+  // door swings drawn as many short chords: count short, non-parallel strokes in the square beside the gap
+  let allm = null;
+  const swing = (wl, g) => {
+    if (!allm) allm = inBox(data.segs, box).map(s => ({ x0: (s.x0 - ox) * mpu, y0: (s.y0 - oy) * mpu, x1: (s.x1 - ox) * mpu, y1: (s.y1 - oy) * mpu }));
+    const th = wl.deg * Math.PI / 180, c = Math.cos(th), sn = Math.sin(th); let n = 0;
+    for (const s of allm) { const mx = (s.x0 + s.x1) / 2, my = (s.y0 + s.y1) / 2, u = mx * c + my * sn, v = -mx * sn + my * c;
+      const dv = Math.abs(v - wl.v); if (u < wl.b - 0.05 || u > wl.b + g + 0.05 || dv > g + 0.1 || dv < Math.max(wl.t, 0.25 * g)) continue;
+      const rh = Math.min(Math.hypot(u - wl.b, dv), Math.hypot(u - wl.b - g, dv)), rf = Math.max(Math.hypot(u - wl.b, dv), Math.hypot(u - wl.b - g, dv));
+      if (!(rh > 0.55 * g && rh < 1.1 * g) || rf > 1.6 * g) continue;
+      const L = Math.hypot(s.x1 - s.x0, s.y1 - s.y0); if (L > g * 0.3 || L < 0.005) continue;
+      const da = Math.abs(((Math.atan2(s.y1 - s.y0, s.x1 - s.x0) - th) % Math.PI + Math.PI) % Math.PI); if (da < 0.15 || da > Math.PI - 0.15) continue;
+      if (++n >= 4) return true }
+    return false };
+  for (const run of Object.values(runs)) {
+    run.sort((p, q) => p.a - q.a); const merged = [];
+    for (const wl of run) { const l = merged[merged.length - 1]; if (l && wl.a - l.b < 0.02) l.b = Math.max(l.b, wl.b); else merged.push({ ...wl }) }
+    for (let i = 0; i < merged.length; i++) {
+      const wl = merged[i]; out.walls.push(toXZ(wl, wl.a, wl.b));
+      const nx = merged[i + 1]; if (!nx) continue; const g = nx.a - wl.b, mid = toXZ(wl, wl.b, nx.a);
+      if (g <= colMax) { out.walls.push({ ...mid, col: true }); continue } // column or pier: keep the wall line continuous
+      if (g >= openMin && g <= openMax) { const cx = (mid.x0 + mid.x1) / 2, cz = (mid.z0 + mid.z1) / 2;
+        const door = arcs.some(r => Math.hypot(r.x - cx, r.z - cz) < g * 0.9 + 0.3 && r.r > 0.3 && r.r < 1.6) || (g <= 2.1 && swing(wl, g));
+        out.openings.push({ ...mid, kind: door ? 'door' : 'window', width: g }) }
+    }
+  }
+  // 5. footprint for the floor and roof slabs
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (const wl of out.walls) { const h = wl.t / 2; x0 = Math.min(x0, wl.x0 - h, wl.x1 - h); x1 = Math.max(x1, wl.x0 + h, wl.x1 + h); z0 = Math.min(z0, wl.z0 - h, wl.z1 - h); z1 = Math.max(z1, wl.z0 + h, wl.z1 + h) }
+  out.footprint = isFinite(x0) ? { x0, z0, x1, z1 } : null;
+  out.slab = slabRects(out, o.roomMax ?? 400);
+  return out;
+}
+
+// Floor / roof slab outline: everything enclosed by walls and openings. Closed regions bigger than roomMax m²
+// (courtyards, open areas) and anything that reaches the edge are left out. Returned as rectangles.
+function slabRects(out, roomMax, cell = 0.2) {
+  const fp = out.footprint; if (!fp) return [];
+  const X0 = fp.x0 - 1, Z0 = fp.z0 - 1, nx = Math.ceil((fp.x1 - fp.x0 + 2) / cell), nz = Math.ceil((fp.z1 - fp.z0 + 2) / cell);
+  if (nx * nz > 4e6) return [{ x0: fp.x0, z0: fp.z0, x1: fp.x1, z1: fp.z1 }];
+  const g = new Uint8Array(nx * nz);
+  for (const s of out.walls.concat(out.openings)) {
+    const r = s.t / 2 + cell * 0.75, dx = s.x1 - s.x0, dz = s.z1 - s.z0, L2 = dx * dx + dz * dz || 1e-9;
+    const i0 = Math.max(0, Math.floor((Math.min(s.x0, s.x1) - r - X0) / cell)), i1 = Math.min(nx - 1, Math.ceil((Math.max(s.x0, s.x1) + r - X0) / cell));
+    const j0 = Math.max(0, Math.floor((Math.min(s.z0, s.z1) - r - Z0) / cell)), j1 = Math.min(nz - 1, Math.ceil((Math.max(s.z0, s.z1) + r - Z0) / cell));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const px = X0 + (i + .5) * cell, pz = Z0 + (j + .5) * cell;
+      const t = Math.max(0, Math.min(1, ((px - s.x0) * dx + (pz - s.z0) * dz) / L2)); if (Math.hypot(px - s.x0 - t * dx, pz - s.z0 - t * dz) <= r) g[j * nx + i] = 1 }
+  }
+  const keep = new Uint8Array(nx * nz), seen = new Uint8Array(nx * nz), q = new Int32Array(nx * nz);
+  for (let k = 0; k < nx * nz; k++) { if (g[k]) { keep[k] = 1; continue } if (seen[k]) continue;
+    let h = 0, t = 0, edge = false; q[t++] = k; seen[k] = 1; const cells = [];
+    while (h < t) { const c = q[h++]; cells.push(c); const i = c % nx, j = (c / nx) | 0; if (i === 0 || j === 0 || i === nx - 1 || j === nz - 1) edge = true;
+      for (const n of [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < nz - 1 ? c + nx : -1]) if (n >= 0 && !g[n] && !seen[n]) { seen[n] = 1; q[t++] = n } }
+    if (!edge && cells.length * cell * cell <= roomMax) for (const c of cells) keep[c] = 1 }
+  const rects = [], open = new Map();
+  for (let j = 0; j < nz; j++) { const runs = []; for (let i = 0; i < nx;) { if (!keep[j * nx + i]) { i++; continue } let e = i; while (e < nx && keep[j * nx + e]) e++; runs.push([i, e]); i = e }
+    const next = new Map(); for (const [a, b] of runs) { const k = a + ',' + b, r = open.get(k); if (r) { r.z1 = Z0 + (j + 1) * cell; next.set(k, r) } else { const nr = { x0: X0 + a * cell, x1: X0 + b * cell, z0: Z0 + j * cell, z1: Z0 + (j + 1) * cell }; rects.push(nr); next.set(k, nr) } }
+    open.clear(); for (const [k, v] of next) open.set(k, v) }
+  return rects.map(r => ({ x0: +r.x0.toFixed(3), z0: +r.z0.toFixed(3), x1: +r.x1.toFixed(3), z1: +r.z1.toFixed(3) }));
+}
+function toXZ(wl, a, b) { const th = wl.deg * Math.PI / 180, c = Math.cos(th), s = Math.sin(th); return { x0: a * c - wl.v * s, z0: a * s + wl.v * c, x1: b * c - wl.v * s, z1: b * s + wl.v * c, t: wl.t } }
+function sub(parts, cut) { let r = parts; for (const [ca, cb] of cut) { const n = []; for (const [a, b] of r) { if (cb <= a || ca >= b) { n.push([a, b]); continue } if (ca > a) n.push([a, ca]); if (cb < b) n.push([cb, b]) } r = n } return r }
+
+// Level text such as "FLOOR LEVEL 610" and "B.O.S 3658" on sections gives the wall height (here 3.048 m).
+export async function readLevels(pdf) {
+  const found = { floor: [], bos: [] };
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const tc = await (await pdf.getPage(n)).getTextContent(); const t = tc.items.map(i => i.str).join(' ');
+    for (const m of t.matchAll(/FLOOR LEVEL\s+(-?\d{2,5})/gi)) found.floor.push(+m[1]);
+    for (const m of t.matchAll(/B\.?\s?O\.?\s?S\.?\s+(-?\d{3,5})/gi)) found.bos.push(+m[1]);
+  }
+  const mode = a => { const c = {}; let best = null; for (const x of a) { c[x] = (c[x] || 0) + 1; if (best == null || c[x] > c[best]) best = x } return best };
+  const f = mode(found.floor), b = mode(found.bos);
+  return f != null && b != null && b > f ? { floor: f / 1000, bos: b / 1000, height: (b - f) / 1000 } : null;
+}
+
+// Work out a sheet's real scale from its own dimensions: each dimension number (e.g. 9140 mm) against the length of the
+// dimension line it sits on. Many dimensions agreeing gives the scale even when none is printed, or the printed one is wrong.
+export async function findScale(page, data, box) {
+  const PT = 0.0254 / 72, vp = page.getViewport({ scale: 1 }), tc = await page.getTextContent();
+  const ib = (x, y) => !box || (x >= Math.min(box.x0, box.x1) && x <= Math.max(box.x0, box.x1) && y >= Math.min(box.y0, box.y1) && y <= Math.max(box.y0, box.y1));
+  const segs = data.segs.map(s => ({ ...s, L: Math.hypot(s.x1 - s.x0, s.y1 - s.y0), h: Math.abs(s.y1 - s.y0) < .3, v: Math.abs(s.x1 - s.x0) < .3 })).filter(s => s.L > 8 && (s.h || s.v));
+  const votes = [];
+  for (const it of tc.items) {
+    const t = it.str.trim(); if (!/^\d{3,5}$/.test(t)) continue;
+    const [x, y] = vp.convertToViewportPoint(it.transform[4], it.transform[5]); if (!ib(x, y)) continue;
+    const vert = Math.abs(it.transform[1]) > Math.abs(it.transform[0]), cx = vert ? x : x + it.width / 2, cy = vert ? y - it.width / 2 : y;
+    let best = null;
+    for (const s of segs) { if (vert ? !s.v : !s.h) continue; const mx = (s.x0 + s.x1) / 2, my = (s.y0 + s.y1) / 2;
+      const along = vert ? Math.abs(my - cy) : Math.abs(mx - cx), perp = vert ? Math.abs(mx - cx) : Math.abs(my - cy);
+      if (perp > 14 || along > s.L * .15 + 3) continue; if (!best || perp < best.perp) best = { perp, L: s.L } }
+    if (best) votes.push(+t / 1000 / (best.L * PT));
+  }
+  if (votes.length < 4) return null;
+  votes.sort((a, b) => a - b); let bi = 0, bn = 0;
+  for (let i = 0, j = 0; i < votes.length; i++) { while (votes[j] < votes[i] * .975) j++; if (i - j + 1 > bn) { bn = i - j + 1; bi = i } }
+  const cl = votes.filter(v => v >= votes[bi] * .975 && v <= votes[bi]); const med = cl[cl.length >> 1];
+  if (bn < 4 || bn / votes.length < .2) return null;
+  const r = Math.abs(med - Math.round(med)) / med < .012 ? Math.round(med) : +med.toFixed(1);
+  return { ratio: r, mpu: r * PT, agree: bn, of: votes.length };
+}
+
+// Slab outline for walls drawn in the studio: walls/openings as {x0,z0,x1,z1,t}; returns rectangles in the same units.
+export function slabOutline(walls, openings = [], roomMax = 400) {
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (const w of walls) { const h = w.t / 2; x0 = Math.min(x0, w.x0 - h, w.x1 - h); x1 = Math.max(x1, w.x0 + h, w.x1 + h); z0 = Math.min(z0, w.z0 - h, w.z1 - h); z1 = Math.max(z1, w.z0 + h, w.z1 + h) }
+  if (!isFinite(x0)) return [];
+  return slabRects({ walls, openings, footprint: { x0, z0, x1, z1 } }, roomMax);
+}

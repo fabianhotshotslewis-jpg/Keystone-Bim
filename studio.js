@@ -1,0 +1,1200 @@
+// KEYSTONE BIM — design studio: draw on plan (building + AutoCAD-style drafting), see it in 3D, save, export IFC.
+import * as THREE from 'three';
+import { OrbitControls } from './lib/OrbitControls.js';
+import { foundations, foundSet, hasFooting, WALL_TYPES, uid, newProject, sampleProject, level, wallLen, wallH, openingsOf, extendedWalls, slabFor, quantities } from './model.js';
+import { writeIFC } from './ifcwrite.js';
+import { toDXF, parseDXF, layerName } from './dxf.js';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf = (v, d = 2) => (+v || 0).toLocaleString('en-JM', { minimumFractionDigits: d, maximumFractionDigits: d });
+const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600) };
+const log = m => $('#log').textContent = m;
+const store = { get(k) { try { return localStorage.getItem(k) } catch (e) { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch (e) { } } };
+const D = Math.hypot, PI2 = Math.PI * 2, r3 = v => Math.round(v * 1000) / 1000, same = (a, b) => Math.abs(a - b) < 0.01;
+const nang = a => ((a % PI2) + PI2) % PI2, angIn = (a, a0, a1) => nang(a - a0) <= nang(a1 - a0) + 1e-9;
+const cross = (ax, ay, bx, by) => ax * by - ay * bx;
+
+/* ---------------- drafting settings ---------------- */
+const LAYERS0 = () => [{ id: '0', name: '0', color: '#e2e8f0', on: true, lock: false }, { id: 'anno', name: 'Annotation', color: '#fbbf24', on: true, lock: false }, { id: 'dims', name: 'Dimensions', color: '#34d399', on: true, lock: false }, { id: 'hatch', name: 'Hatch', color: '#94a3b8', on: true, lock: false }];
+const COLORS = [['', 'By layer'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#22d3ee', 'Cyan'], ['#60a5fa', 'Blue'], ['#e879f9', 'Magenta'], ['#f8fafc', 'White']];
+const LTYPES = { cont: ['Continuous', null], dash: ['Dashed', [0.4, 0.2]], center: ['Center', [0.8, 0.15, 0.15, 0.15]], hidden: ['Hidden', [0.15, 0.1]] };
+const LWS = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0];
+const HATCHES = { dots: 'Concrete', ansi31: 'Diagonal (ANSI31)', cross: 'Cross-hatch', brick: 'Blockwork', steel: 'Steel', wood: 'Timber', earth: 'Earth', sand: 'Sand / screed', gravel: 'Gravel / hardcore', insul: 'Insulation', solid: 'Solid fill' };
+const FILLABLE = d => (d.k === 'pline' && d.closed) || d.k === 'circle' || d.k === 'ellipse' || (d.k === 'spline' && d.closed);
+const KIND = { line: 'Line', pline: 'Polyline', circle: 'Circle', arc: 'Arc', text: 'Text', dim: 'Dimension', hatch: 'Hatch', ellipse: 'Ellipse', spline: 'Spline', insert: 'Block' };
+function norm(p) { p.draft ||= []; p.layers ||= LAYERS0(); if (!p.layers.some(l => l.id === p.curLayer)) p.curLayer = p.layers[0].id; p.settings ||= { roofSlab: true, slabT: 0.15 }; p.defaults ||= {}; return p }
+const dflt = (k, v) => P.defaults?.[k] ?? v;
+
+/* ---------------- state ---------------- */
+let P = norm((() => { try { const s = JSON.parse(store.get('ks2:current') || 'null'); if (s && s.walls) return s } catch (e) { } return sampleProject() })());
+let PLOT = null;
+let cur = P.levels[0].id, tool = 'select', st = {}, S = [], hover = null, lastTool = null, lastPtr = 'mouse', clip = null;
+const F = { snap: true, ortho: true, osnap: true, polar: true, dims: true, found: false };
+const dlv = () => F.found ? 'FND' : cur;
+let undoS = [], redoS = [];
+let cursor = { x: 0, y: 0 }, snapPt = null;
+const cam = { s: 40, ox: 60, oy: 60 };
+const isSel = (k, id) => !PLOT && S.some(s => s.k === k && s.id === id);
+const one = () => S.length === 1 ? S[0] : null;
+
+function edit(label, fn) { undoS.push(JSON.stringify(P)); if (undoS.length > 80) undoS.shift(); redoS = []; fn(); P.updated = Date.now(); changed(); if (label) log(label) }
+function undo() { if (!undoS.length) return toast('Nothing to undo'); redoS.push(JSON.stringify(P)); P = norm(JSON.parse(undoS.pop())); fixSel(); changed(); refresh() }
+function redo() { if (!redoS.length) return toast('Nothing to redo'); undoS.push(JSON.stringify(P)); P = norm(JSON.parse(redoS.pop())); fixSel(); changed(); refresh() }
+function fixSel() { if (!level(P, cur)) cur = P.levels[0].id; S = S.filter(find) }
+function find(s) { if (!s) return null; const a = s.k === 'wall' ? P.walls : s.k === 'open' ? P.openings : s.k === 'col' ? P.columns : P.draft; return a.find(x => x.id === s.id) }
+
+let saveT = 0;
+function changed() { store.set('ks2:current', JSON.stringify(P)); clearTimeout(saveT); saveT = setTimeout(cloudSave, 1500); $('#pname').value = P.name; renderSide(); renderProps(); drawPlan(); rebuild3D() }
+
+/* ---------------- drafting items ---------------- */
+const lyr = d => P.layers.find(l => l.id === d.layer) || P.layers[0];
+const visible = d => d.lv === dlv() && lyr(d).on !== false;
+const editable = d => visible(d) && !lyr(d).lock;
+const colOf = d => d.color || lyr(d).color;
+function addItem(o, label) { const d = { id: uid('D'), lv: dlv(), layer: P.curLayer, ...o }; edit(label, () => P.draft.push(d)); return d }
+const pa = (c, a) => ({ x: c.cx + c.r * Math.cos(a), y: c.cy + c.r * Math.sin(a) });
+function lineX(p1, p2, p3, p4) { const rx = p2.x - p1.x, ry = p2.y - p1.y, sx = p4.x - p3.x, sy = p4.y - p3.y, d = cross(rx, ry, sx, sy); if (Math.abs(d) < 1e-12) return null; const qx = p3.x - p1.x, qy = p3.y - p1.y, t = cross(qx, qy, sx, sy) / d; return { t, u: cross(qx, qy, rx, ry) / d, x: p1.x + rx * t, y: p1.y + ry * t } }
+function lineCirc(a, b, c) { const dx = b.x - a.x, dy = b.y - a.y, fx = a.x - c.cx, fy = a.y - c.cy, A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - c.r * c.r, q = B * B - 4 * A * C; if (q < 0 || A < 1e-12) return []; const s = Math.sqrt(q); return [(-B - s) / (2 * A), (-B + s) / (2 * A)] }
+function segDist(p, a, b) { const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy; let t = L2 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2 : 0; t = Math.max(0, Math.min(1, t)); return D(p.x - a.x - dx * t, p.y - a.y - dy * t) }
+function inPoly(p, pts) { let ins = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, yi] = pts[i], [xj, yj] = pts[j]; if ((yi > p.y) !== (yj > p.y) && p.x < (xj - xi) * (p.y - yi) / (yj - yi) + xi) ins = !ins } return ins }
+const polyArea = pts => Math.abs(pts.reduce((s, [x, y], i) => { const [x2, y2] = pts[(i + 1) % pts.length]; return s + x * y2 - x2 * y }, 0)) / 2;
+function segsOf(k, e) {
+  const ref = { k, id: e.id };
+  if (k === 'wall') return [{ a: { x: e.x1, y: e.y1 }, b: { x: e.x2, y: e.y2 }, ref, end: 1, mid: 1 }];
+  if (k !== 'd') return [];
+  if (e.k === 'line') return [{ a: { x: e.x1, y: e.y1 }, b: { x: e.x2, y: e.y2 }, ref, end: 1, mid: 1 }];
+  if (e.k === 'ellipse' || e.k === 'spline') { const q = curvePts(e), cl = e.k === 'ellipse' || e.closed, out = []; for (let i = 0; i < (cl ? q.length : q.length - 1); i++) { const p = q[i], r = q[(i + 1) % q.length]; out.push({ a: { x: p[0], y: p[1] }, b: { x: r[0], y: r[1] }, ref, i }) } return out }
+  if (e.k === 'insert') { blockDepth++; try { return blockItems(e).flatMap(it => segsOf('d', it).map(g => ({ ...g, ref }))) } finally { blockDepth-- } }
+  if (e.k === 'pline' || e.k === 'hatch') { const n = e.pts.length, cl = e.k === 'hatch' || e.closed, out = []; for (let i = 0; i < (cl ? n : n - 1); i++) { const p = e.pts[i], q = e.pts[(i + 1) % n]; out.push({ a: { x: p[0], y: p[1] }, b: { x: q[0], y: q[1] }, ref, i, end: 1, mid: e.k === 'pline' }) } return out }
+  return [];
+}
+function levelSegs() { const out = []; for (const w of P.walls) if (w.lv === cur) out.push(...segsOf('wall', w)); for (const d of P.draft) if (visible(d)) out.push(...segsOf('d', d)); return out }
+function levelCircs() { return P.draft.filter(d => visible(d) && (d.k === 'circle' || d.k === 'arc')).map(d => ({ cx: d.cx, cy: d.cy, r: d.r, a0: d.k === 'arc' ? d.a0 : null, a1: d.a1, ref: { k: 'd', id: d.id } })) }
+const tw = document.createElement('canvas').getContext('2d');
+function textW(d) { tw.font = '100px Inter, sans-serif'; return tw.measureText(d.s || ' ').width / 100 * d.h }
+function dimG(d) {
+  const a = { x: d.x1, y: d.y1 }, b = { x: d.x2, y: d.y2 }, o = { x: d.ox, y: d.oy }; let u;
+  if (d.mode === 'li') { const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; u = Math.abs(o.y - my) >= Math.abs(o.x - mx) ? { x: 1, y: 0 } : { x: 0, y: 1 } }
+  else { const L = D(b.x - a.x, b.y - a.y) || 1; u = { x: (b.x - a.x) / L, y: (b.y - a.y) / L } }
+  const n = { x: -u.y, y: u.x }, oa = (o.x - a.x) * n.x + (o.y - a.y) * n.y, ob = (o.x - b.x) * n.x + (o.y - b.y) * n.y;
+  return { a, b, u, n, A: { x: a.x + n.x * oa, y: a.y + n.y * oa }, B: { x: b.x + n.x * ob, y: b.y + n.y * ob }, len: Math.abs((b.x - a.x) * u.x + (b.y - a.y) * u.y) };
+}
+const dimText = g => String(Math.round(g.len * 1000));
+function distItem(d, p) {
+  switch (d.k) {
+    case 'line': return segDist(p, { x: d.x1, y: d.y1 }, { x: d.x2, y: d.y2 });
+    case 'pline': case 'hatch': { let m = Infinity; for (const s of segsOf('d', d)) m = Math.min(m, segDist(p, s.a, s.b)); if (d.k === 'hatch' && inPoly(p, d.pts)) m = Math.min(m, 4 / cam.s); return m }
+    case 'ellipse': case 'spline': { let m = Infinity; for (const s of segsOf('d', d)) m = Math.min(m, segDist(p, s.a, s.b)); return m }
+    case 'insert': { blockDepth++; try { let m = Infinity; for (const it of blockItems(d)) m = Math.min(m, distItem(it, p)); return m } finally { blockDepth-- } }
+    case 'circle': return Math.abs(D(p.x - d.cx, p.y - d.cy) - d.r);
+    case 'arc': { if (angIn(Math.atan2(p.y - d.cy, p.x - d.cx), d.a0, d.a1)) return Math.abs(D(p.x - d.cx, p.y - d.cy) - d.r); const p0 = pa(d, d.a0), p1 = pa(d, d.a1); return Math.min(D(p.x - p0.x, p.y - p0.y), D(p.x - p1.x, p.y - p1.y)) }
+    case 'text': { const r = -(d.rot || 0), c = Math.cos(r), s = Math.sin(r), dx = p.x - d.x, dy = p.y - d.y, lx = dx * c - dy * s, ly = dx * s + dy * c; return lx >= 0 && lx <= textW(d) && ly <= 0 && ly >= -d.h ? 0 : Infinity }
+    case 'dim': { const g = dimG(d), m = { x: (g.A.x + g.B.x) / 2, y: (g.A.y + g.B.y) / 2 }; return Math.min(segDist(p, g.A, g.B), Math.max(0, D(p.x - m.x, p.y - m.y) - d.h)) }
+  }
+  return Infinity;
+}
+function bboxOf(s) {
+  const e = find(s); if (!e) return null; const B = pts => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y) } return [x0, y0, x1, y1] };
+  if (s.k === 'wall') return B([[e.x1, e.y1], [e.x2, e.y2]]);
+  if (s.k === 'col') return [e.x - e.s / 2, e.y - e.s / 2, e.x + e.s / 2, e.y + e.s / 2];
+  if (s.k !== 'd') return null;
+  return bboxItem(e);
+}
+function bboxItem(e) {
+  const B = pts => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y) } return [x0, y0, x1, y1] };
+  switch (e.k) {
+    case 'ellipse': case 'spline': return B(curvePts(e));
+    case 'insert': { blockDepth++; try { let bb = null; for (const it of blockItems(e)) { const b = bboxItem(it); if (b) bb = bb ? [Math.min(bb[0], b[0]), Math.min(bb[1], b[1]), Math.max(bb[2], b[2]), Math.max(bb[3], b[3])] : b } return bb || [e.x, e.y, e.x, e.y] } finally { blockDepth-- } }
+    case 'line': return B([[e.x1, e.y1], [e.x2, e.y2]]);
+    case 'pline': case 'hatch': return B(e.pts);
+    case 'circle': return [e.cx - e.r, e.cy - e.r, e.cx + e.r, e.cy + e.r];
+    case 'arc': { const sp = nang(e.a1 - e.a0); return B(Array.from({ length: 17 }, (_, i) => { const q = pa(e, e.a0 + sp * i / 16); return [q.x, q.y] })) }
+    case 'text': { const w = textW(e), c = Math.cos(e.rot || 0), sn = Math.sin(e.rot || 0); return B([[0, 0], [w, 0], [w, -e.h], [0, -e.h]].map(([x, y]) => [e.x + x * c - y * sn, e.y + x * sn + y * c])) }
+    case 'dim': { const g = dimG(e); return B([[g.a.x, g.a.y], [g.b.x, g.b.y], [g.A.x, g.A.y], [g.B.x, g.B.y]]) }
+  }
+  return null;
+}
+function allOnLevel() { return [...P.walls.filter(w => w.lv === cur).map(w => ({ k: 'wall', id: w.id })), ...P.columns.filter(c => c.lv === cur).map(c => ({ k: 'col', id: c.id })), ...P.draft.filter(editable).map(d => ({ k: 'd', id: d.id }))] }
+function kindName(s) { const e = find(s); return s.k === 'wall' ? 'Wall' : s.k === 'col' ? 'Column' : s.k === 'open' ? (e?.kind === 'door' ? 'Door' : 'Window') : KIND[e?.k] || 'Item' }
+
+/* ---------------- transforms ---------------- */
+function xf(k, e, f, flip, s, ang) {
+  const m = (o, a, b) => { const q = f({ x: o[a], y: o[b] }); o[a] = r3(q.x); o[b] = r3(q.y) };
+  if (k === 'wall') { m(e, 'x1', 'y1'); m(e, 'x2', 'y2'); if (s !== 1) for (const o of openingsOf(P, e.id)) o.off = r3(o.off * s); return }
+  if (k === 'col') { m(e, 'x', 'y'); if (s !== 1) e.s = r3(e.s * s); return }
+  switch (e.k) {
+    case 'line': m(e, 'x1', 'y1'); m(e, 'x2', 'y2'); break;
+    case 'dim': m(e, 'x1', 'y1'); m(e, 'x2', 'y2'); m(e, 'ox', 'oy'); e.h = r3(e.h * s); break;
+    case 'pline': case 'hatch': case 'spline': e.pts = e.pts.map(p => { const q = f({ x: p[0], y: p[1] }); return [r3(q.x), r3(q.y)] }); if (e.k === 'hatch' && s !== 1) e.sc = +((e.sc || 1) * s).toFixed(3); break;
+    case 'circle': m(e, 'cx', 'cy'); e.r = r3(e.r * s); break;
+    case 'arc': { const p0 = f(pa(e, e.a0)), p1 = f(pa(e, e.a1)), c = f({ x: e.cx, y: e.cy }); e.cx = r3(c.x); e.cy = r3(c.y); e.r = r3(e.r * s); let a0 = Math.atan2(p0.y - c.y, p0.x - c.x), a1 = Math.atan2(p1.y - c.y, p1.x - c.x); if (flip) [a0, a1] = [a1, a0]; e.a0 = a0; e.a1 = a1; break }
+    case 'text': case 'insert': { const q0 = f({ x: e.x, y: e.y }), q1 = f({ x: e.x + 1, y: e.y }), vx = q1.x - q0.x, vy = q1.y - q0.y, th = Math.atan2(vy, vx), k = D(vx, vy); e.x = r3(q0.x); e.y = r3(q0.y);
+      if (e.k === 'text') { e.h = r3(e.h * k); if (!flip) e.rot = (e.rot || 0) + th } else { e.sc = +((e.sc || 1) * k).toFixed(4); if (flip) { e.rot = th - (e.rot || 0) + Math.PI; e.mx = -(e.mx || 1) } else e.rot = (e.rot || 0) + th } break }
+    case 'ellipse': { const c = Math.cos(e.rot || 0), sn = Math.sin(e.rot || 0), C = f({ x: e.cx, y: e.cy }), A = f({ x: e.cx + e.rx * c, y: e.cy + e.rx * sn }), Bq = f({ x: e.cx - e.ry * sn, y: e.cy + e.ry * c }); e.cx = r3(C.x); e.cy = r3(C.y); e.rx = r3(D(A.x - C.x, A.y - C.y)); e.ry = r3(D(Bq.x - C.x, Bq.y - C.y)); e.rot = Math.atan2(A.y - C.y, A.x - C.x); break }
+  }
+}
+function dup(s, e, lv) {
+  const n = JSON.parse(JSON.stringify(e)); if (lv) n.lv = lv;
+  if (s.k === 'wall') { n.id = uid('W'); P.walls.push(n); for (const o of openingsOf(P, e.id)) P.openings.push({ ...o, id: uid('O'), wall: n.id }); return { k: 'wall', id: n.id } }
+  if (s.k === 'col') { n.id = uid('C'); P.columns.push(n); return { k: 'col', id: n.id } }
+  if (s.k === 'd') { n.id = uid('D'); P.draft.push(n); return { k: 'd', id: n.id } }
+  return null;
+}
+function xformSel(f, o, label) {
+  edit(label, () => {
+    for (const s of [...S]) {
+      const e = find(s); if (!e) continue;
+      if (s.k === 'open') { if (o.mv && !o.copy) { const w = P.walls.find(w => w.id === e.wall), L = wallLen(w); e.off = r3(Math.max(e.w / 2, Math.min(L - e.w / 2, e.off + (o.mv.x * (w.x2 - w.x1) + o.mv.y * (w.y2 - w.y1)) / L))) } continue }
+      if (o.copy) { const n = dup(s, e); xf(n.k, find(n), f, o.flip, o.k ?? 1, o.ang || 0) } else xf(s.k, e, f, o.flip, o.k ?? 1, o.ang || 0);
+    }
+  });
+}
+function eraseSel() { if (!S.length) return; const n = S.length; edit(n + ' object' + (n > 1 ? 's' : '') + ' erased.', () => { for (const s of S) removeRef(s) }); S = []; changed() }
+function removeRef(s) { if (s.k === 'wall') { P.walls = P.walls.filter(w => w.id !== s.id); P.openings = P.openings.filter(o => o.wall !== s.id) } else if (s.k === 'open') P.openings = P.openings.filter(o => o.id !== s.id); else if (s.k === 'col') P.columns = P.columns.filter(c => c.id !== s.id); else P.draft = P.draft.filter(d => d.id !== s.id) }
+function explodeSel() {
+  let n = 0; edit(null, () => {
+    const add = [];
+    for (const s of S) {
+      if (s.k !== 'd') continue; const e = find(s); if (!e) continue; const base = { lv: e.lv, layer: e.layer, color: e.color, lt: e.lt, lw: e.lw }, L = (a, b) => add.push({ ...base, id: uid('D'), k: 'line', x1: r3(a.x), y1: r3(a.y), x2: r3(b.x), y2: r3(b.y) });
+      if (e.k === 'pline' || e.k === 'hatch') for (const g of segsOf('d', e)) L(g.a, g.b);
+      else if (e.k === 'insert') { blockDepth = 0; for (const it of blockItems(e)) add.push({ ...it, id: uid('D') }) }
+      else if (e.k === 'dim') { const g = dimG(e); L(g.a, g.A); L(g.b, g.B); L(g.A, g.B); let a = Math.atan2(g.u.y, g.u.x); if (a > Math.PI / 2 || a <= -Math.PI / 2) a += Math.PI; add.push({ ...base, id: uid('D'), k: 'text', x: r3((g.A.x + g.B.x) / 2), y: r3((g.A.y + g.B.y) / 2), s: dimText(g), h: e.h, rot: a }) }
+      else continue;
+      P.draft = P.draft.filter(d => d !== e); n++;
+    }
+    P.draft.push(...add);
+  });
+  S = []; log(n ? n + ' object' + (n > 1 ? 's' : '') + ' exploded into lines.' : 'Only polylines, rectangles, hatches, dimensions and blocks can be exploded.'); changed();
+}
+
+/* ---------------- trim, extend, fillet, offset ---------------- */
+function cutsOn(a, b, self) {
+  const L = D(b.x - a.x, b.y - a.y), ts = [];
+  for (const s of levelSegs()) if (s.ref.id !== self) { const r = lineX(a, b, s.a, s.b); if (r && r.u >= -1e-6 && r.u <= 1 + 1e-6) ts.push(r.t * L) }
+  for (const c of levelCircs()) if (c.ref.id !== self) for (const t of lineCirc(a, b, c)) { const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t; if (c.a0 == null || angIn(Math.atan2(y - c.cy, x - c.cx), c.a0, c.a1)) ts.push(t * L) }
+  return ts;
+}
+function circleCuts(e) { const out = []; for (const s of levelSegs()) for (const t of lineCirc(s.a, s.b, e)) if (t >= -1e-6 && t <= 1 + 1e-6) out.push(Math.atan2(s.a.y + (s.b.y - s.a.y) * t - e.cy, s.a.x + (s.b.x - s.a.x) * t - e.cx)); return out }
+function splitParams(ts, tc, lo0, hi0) { let lo = -Infinity, hi = Infinity; for (const t of ts) { if (t > lo0 + 1e-4 && t < hi0 - 1e-4) { if (t < tc && t > lo) lo = t; if (t > tc && t < hi) hi = t } } return [lo, hi] }
+function trimAt(p) {
+  const r = pick(p, ['wall', 'line', 'pline', 'circle', 'arc']); if (!r) return toast('Click the part of a line, wall or circle to cut away');
+  let e = find(r); const k = r.k;
+  if (k === 'wall' || e.k === 'line' || e.k === 'pline') {
+    let seg = e; if (e.k === 'pline') seg = segsOf('d', e).map(g => ({ x1: g.a.x, y1: g.a.y, x2: g.b.x, y2: g.b.y })).reduce((m, l) => segDist(p, { x: l.x1, y: l.y1 }, { x: l.x2, y: l.y2 }) < segDist(p, { x: m.x1, y: m.y1 }, { x: m.x2, y: m.y2 }) ? l : m);
+    const a = { x: seg.x1, y: seg.y1 }, b = { x: seg.x2, y: seg.y2 }, L = D(b.x - a.x, b.y - a.y); if (L < 1e-6) return;
+    const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L, tc = (p.x - a.x) * ux + (p.y - a.y) * uy, [lo, hi] = splitParams(cutsOn(a, b, e.id), tc, 0, L), Pt = t => ({ x: r3(a.x + ux * t), y: r3(a.y + uy * t) });
+    edit('Trimmed.', () => {
+      if (e.k === 'pline') { const lines = segsOf('d', e).map(g => ({ id: uid('D'), lv: e.lv, layer: e.layer, color: e.color, lt: e.lt, lw: e.lw, k: 'line', x1: g.a.x, y1: g.a.y, x2: g.b.x, y2: g.b.y })); P.draft = P.draft.filter(d => d !== e); P.draft.push(...lines); e = lines.find(l => same(l.x1, seg.x1) && same(l.y1, seg.y1) && same(l.x2, seg.x2) && same(l.y2, seg.y2)) }
+      if (!isFinite(lo) && !isFinite(hi)) return removeRef(k === 'wall' ? r : { k: 'd', id: e.id });
+      const pieces = []; if (isFinite(lo)) pieces.push([0, lo]); if (isFinite(hi)) pieces.push([hi, L]);
+      const ops = k === 'wall' ? openingsOf(P, e.id) : []; if (k === 'wall') P.openings = P.openings.filter(o => o.wall !== e.id);
+      pieces.forEach(([s0, s1], i) => {
+        const w = i === 0 ? e : { ...e, id: uid(k === 'wall' ? 'W' : 'D') }, A = Pt(s0), B = Pt(s1); w.x1 = A.x; w.y1 = A.y; w.x2 = B.x; w.y2 = B.y; if (i) (k === 'wall' ? P.walls : P.draft).push(w);
+        for (const o of ops) if (o.off - o.w / 2 >= s0 - 1e-6 && o.off + o.w / 2 <= s1 + 1e-6) P.openings.push({ ...o, wall: w.id, off: r3(o.off - s0) });
+      });
+    });
+  } else if (e.k === 'circle') {
+    const angs = circleCuts(e); if (angs.length === 1) return toast('A circle needs two cutting edges to trim');
+    const ac = Math.atan2(p.y - e.cy, p.x - e.cx); let dp = Infinity, dn = Infinity; for (const a of angs) { const d1 = nang(a - ac), d2 = nang(ac - a); if (d1 > 1e-6) dp = Math.min(dp, d1); if (d2 > 1e-6) dn = Math.min(dn, d2) }
+    edit('Trimmed.', () => { if (!angs.length) return removeRef(r); e.k = 'arc'; e.a0 = nang(ac + dp); e.a1 = nang(ac - dn) });
+  } else {
+    const sp = nang(e.a1 - e.a0), us = circleCuts(e).map(a => nang(a - e.a0)), uc = Math.min(nang(Math.atan2(p.y - e.cy, p.x - e.cx) - e.a0), sp), [lo, hi] = splitParams(us, uc, 0, sp), a0 = e.a0;
+    edit('Trimmed.', () => { if (!isFinite(lo) && !isFinite(hi)) return removeRef(r); if (isFinite(lo) && isFinite(hi)) P.draft.push({ ...e, id: uid('D'), a0: a0 + hi }); if (isFinite(lo)) e.a1 = a0 + lo; else e.a0 = a0 + hi });
+  }
+}
+function extendAt(p) {
+  const r = pick(p, ['wall', 'line']); if (!r) return toast('Click near the end of a line or wall to extend it');
+  const e = find(r), a = { x: e.x1, y: e.y1 }, b = { x: e.x2, y: e.y2 }, L = D(b.x - a.x, b.y - a.y), ux = (b.x - a.x) / L, uy = (b.y - a.y) / L, end2 = D(p.x - b.x, p.y - b.y) < D(p.x - a.x, p.y - a.y);
+  const ts = cutsOn(a, b, e.id), c = end2 ? ts.filter(t => t > L + 1e-4) : ts.filter(t => t < -1e-4); if (!c.length) return toast('Nothing to extend to in that direction');
+  const t = end2 ? Math.min(...c) : Math.max(...c), q = { x: r3(a.x + ux * t), y: r3(a.y + uy * t) };
+  edit('Extended by ' + nf(end2 ? t - L : -t) + ' m.', () => { if (end2) { e.x2 = q.x; e.y2 = q.y } else { if (r.k === 'wall') for (const o of openingsOf(P, e.id)) o.off = r3(o.off - t); e.x1 = q.x; e.y1 = q.y } });
+}
+function fillet(r1, p1, r2, p2) {
+  if (r1.id === r2.id) return toast('Pick two different lines or walls');
+  const e1 = find(r1), e2 = find(r2), X = lineX({ x: e1.x1, y: e1.y1 }, { x: e1.x2, y: e1.y2 }, { x: e2.x1, y: e2.y1 }, { x: e2.x2, y: e2.y2 }); if (!X) return toast('Those are parallel, so they cannot meet');
+  const rad = r1.k === 'wall' || r2.k === 'wall' ? 0 : dflt('fil', 0);
+  const I = [[r1, e1, p1], [r2, e2, p2]].map(([r, e, p]) => { const a = { x: e.x1, y: e.y1 }, b = { x: e.x2, y: e.y2 }, L = D(b.x - a.x, b.y - a.y), u = { x: (b.x - a.x) / L, y: (b.y - a.y) / L }, tX = (X.x - a.x) * u.x + (X.y - a.y) * u.y, tc = (p.x - a.x) * u.x + (p.y - a.y) * u.y, ks = tc < tX; return { r, e, a, u, ks, dir: ks ? { x: -u.x, y: -u.y } : u, keep: ks ? tX : L - tX } });
+  let T1 = X, T2 = X, arc = null;
+  if (rad > 0) {
+    const [i1, i2] = I, th = Math.acos(Math.max(-1, Math.min(1, i1.dir.x * i2.dir.x + i1.dir.y * i2.dir.y))); if (th < 1e-3 || th > Math.PI - 1e-3) return toast('Cannot round that corner');
+    const d = rad / Math.tan(th / 2); if (d > i1.keep || d > i2.keep) return toast('That radius is too big for those lines');
+    T1 = { x: X.x + i1.dir.x * d, y: X.y + i1.dir.y * d }; T2 = { x: X.x + i2.dir.x * d, y: X.y + i2.dir.y * d };
+    const bx = i1.dir.x + i2.dir.x, by = i1.dir.y + i2.dir.y, bl = D(bx, by), h = rad / Math.sin(th / 2), C = { x: X.x + bx / bl * h, y: X.y + by / bl * h };
+    let a1 = Math.atan2(T1.y - C.y, T1.x - C.x), a2 = Math.atan2(T2.y - C.y, T2.x - C.x); if (nang(a2 - a1) > Math.PI) [a1, a2] = [a2, a1];
+    arc = { k: 'arc', cx: r3(C.x), cy: r3(C.y), r: rad, a0: a1, a1: a2 };
+  }
+  edit(rad > 0 ? 'Corner rounded.' : 'Corner joined.', () => {
+    [[I[0], T1], [I[1], T2]].forEach(([i, T]) => { if (i.ks) { i.e.x2 = r3(T.x); i.e.y2 = r3(T.y) } else { if (i.r.k === 'wall') { const tn = (T.x - i.a.x) * i.u.x + (T.y - i.a.y) * i.u.y; for (const o of openingsOf(P, i.e.id)) o.off = r3(o.off - tn) } i.e.x1 = r3(T.x); i.e.y1 = r3(T.y) } });
+    if (arc) P.draft.push({ id: uid('D'), lv: dlv(), layer: I[0].e.layer || P.curLayer, color: I[0].e.color, ...arc });
+  });
+}
+function offsetMake(r, side, d) {
+  const e = find(r), sgn = (a, b, p) => Math.sign(cross(b.x - a.x, b.y - a.y, p.x - a.x, p.y - a.y)) || 1;
+  if (r.k === 'wall' || e.k === 'line') {
+    const a = { x: e.x1, y: e.y1 }, b = { x: e.x2, y: e.y2 }, L = D(b.x - a.x, b.y - a.y), g = sgn(a, b, side), sx = -(b.y - a.y) / L * d * g, sy = (b.x - a.x) / L * d * g, n = { ...e, x1: r3(e.x1 + sx), y1: r3(e.y1 + sy), x2: r3(e.x2 + sx), y2: r3(e.y2 + sy) };
+    return edit('Offset ' + nf(d) + ' m.', () => { if (r.k === 'wall') P.walls.push({ ...n, id: uid('W') }); else P.draft.push({ ...n, id: uid('D') }) });
+  }
+  if (e.k === 'circle' || e.k === 'arc') { const nr = e.r + (D(side.x - e.cx, side.y - e.cy) > e.r ? d : -d); if (nr <= 0) return toast('That offset is bigger than the radius'); return edit('Offset ' + nf(d) + ' m.', () => P.draft.push({ ...e, id: uid('D'), r: r3(nr) })) }
+  if (e.k === 'pline' || e.k === 'hatch') {
+    const cl = e.k === 'hatch' || e.closed, segs = segsOf('d', e); let nr = segs[0], nd = Infinity; for (const g of segs) { const dd = segDist(side, g.a, g.b); if (dd < nd) { nd = dd; nr = g } }
+    const g0 = sgn(nr.a, nr.b, side), sh = segs.map(g => { const L = D(g.b.x - g.a.x, g.b.y - g.a.y) || 1, nx = -(g.b.y - g.a.y) / L * d * g0, ny = (g.b.x - g.a.x) / L * d * g0; return { a: { x: g.a.x + nx, y: g.a.y + ny }, b: { x: g.b.x + nx, y: g.b.y + ny } } });
+    const m = sh.length, cn = (s1, s2) => { const X = lineX(s1.a, s1.b, s2.a, s2.b); return X ? [X.x, X.y] : [s2.a.x, s2.a.y] }, np = [];
+    if (cl) for (let i = 0; i < m; i++) np.push(cn(sh[(i - 1 + m) % m], sh[i])); else { np.push([sh[0].a.x, sh[0].a.y]); for (let i = 1; i < m; i++) np.push(cn(sh[i - 1], sh[i])); np.push([sh[m - 1].b.x, sh[m - 1].b.y]) }
+    return edit('Offset ' + nf(d) + ' m.', () => P.draft.push({ id: uid('D'), lv: e.lv, layer: e.layer, color: e.color, lt: e.lt, lw: e.lw, k: 'pline', closed: cl, pts: np.map(([x, y]) => [r3(x), r3(y)]) }));
+  }
+  toast('Offset works on walls, lines, polylines, circles and arcs');
+}
+function boundaryAt(p) {
+  let best = null, ba = Infinity;
+  for (const d of P.draft) if (visible(d)) {
+    let pts = null; if (d.k === 'pline' && d.closed) pts = d.pts; else if (d.k === 'ellipse' || (d.k === 'spline' && d.closed)) pts = curvePts(d); else if (d.k === 'circle') pts = Array.from({ length: 48 }, (_, i) => [r3(d.cx + d.r * Math.cos(i / 48 * PI2)), r3(d.cy + d.r * Math.sin(i / 48 * PI2))]);
+    if (pts && pts.length > 2 && inPoly(p, pts)) { const a = polyArea(pts); if (a < ba) { ba = a; best = pts } }
+  }
+  return best;
+}
+function arc3(a, b, c) {
+  const d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y)); if (Math.abs(d) < 1e-9) return null;
+  const A = a.x * a.x + a.y * a.y, B = b.x * b.x + b.y * b.y, C = c.x * c.x + c.y * c.y, ux = (A * (b.y - c.y) + B * (c.y - a.y) + C * (a.y - b.y)) / d, uy = (A * (c.x - b.x) + B * (a.x - c.x) + C * (b.x - a.x)) / d;
+  let a0 = Math.atan2(a.y - uy, a.x - ux), a1 = Math.atan2(c.y - uy, c.x - ux); if (!angIn(Math.atan2(b.y - uy, b.x - ux), a0, a1)) [a0, a1] = [a1, a0];
+  return { cx: r3(ux), cy: r3(uy), r: r3(D(a.x - ux, a.y - uy)), a0, a1 };
+}
+const polyPts = (n, c, p) => { const r = D(p.x - c.x, p.y - c.y), a0 = Math.atan2(p.y - c.y, p.x - c.x); return Array.from({ length: n }, (_, i) => [r3(c.x + r * Math.cos(a0 + i * PI2 / n)), r3(c.y + r * Math.sin(a0 + i * PI2 / n))]) };
+function ellPts(e, n = 64) { const c = Math.cos(e.rot || 0), s = Math.sin(e.rot || 0); return Array.from({ length: n }, (_, i) => { const t = i / n * PI2, x = e.rx * Math.cos(t), y = e.ry * Math.sin(t); return [e.cx + x * c - y * s, e.cy + x * s + y * c] }) }
+function splPts(pts, closed, per = 12) {
+  const n = pts.length; if (n < 3) return pts.map(p => [...p]); const out = [], Q = i => closed ? pts[(i + n) % n] : pts[Math.max(0, Math.min(n - 1, i))];
+  for (let i = 0; i < (closed ? n : n - 1); i++) { const p0 = Q(i - 1), p1 = Q(i), p2 = Q(i + 1), p3 = Q(i + 2); for (let j = 0; j < per; j++) { const t = j / per, t2 = t * t, t3 = t2 * t; out.push([0, 1].map(k => 0.5 * (2 * p1[k] + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3))) } }
+  if (!closed) out.push([...pts[n - 1]]); return out;
+}
+const curvePts = d => d.k === 'ellipse' ? ellPts(d) : splPts(d.pts, d.closed);
+let blockDepth = 0;
+function blockItems(ins) {
+  const B = P.blocks?.[ins.name]; if (!B || blockDepth > 6) return [];
+  const sc = ins.sc || 1, mx = ins.mx || 1, c = Math.cos(ins.rot || 0), s = Math.sin(ins.rot || 0);
+  const f = p => { const dx = (p.x - B.base.x) * sc * mx, dy = (p.y - B.base.y) * sc; return { x: ins.x + dx * c - dy * s, y: ins.y + dx * s + dy * c } };
+  return B.items.map(it => { const n = JSON.parse(JSON.stringify(it)); n.lv = ins.lv; if (!n.layer || n.layer === '0') n.layer = ins.layer; if (ins.color && !n.color) n.color = ins.color; xf('d', n, f, mx < 0, sc, 0); return n });
+}
+const lum = c => { const m = /^#?([0-9a-f]{6})$/i.exec(c || ''); if (!m) return 0; const n = parseInt(m[1], 16); return (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255 };
+const pcol = c => PLOT ? (PLOT.mono || lum(c) > 0.72 ? '#000000' : c) : c;
+const rectPts = (a, b) => [[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]].map(([x, y]) => [r3(x), r3(y)]);
+
+/* ---------------- plan view ---------------- */
+const cv = $('#plan'); let cx = cv.getContext('2d');
+const U = () => PLOT ? PLOT.pxmm : 1;
+const W2S = (x, y) => [x * cam.s + cam.ox, y * cam.s + cam.oy];
+const S2W = (sx, sy) => ({ x: (sx - cam.ox) / cam.s, y: (sy - cam.oy) / cam.s });
+function sizePlan() { const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); cv.width = r.width * d; cv.height = r.height * d; cx.setTransform(d, 0, 0, d, 0, 0); drawPlan() }
+new ResizeObserver(sizePlan).observe($('#pPlan'));
+function extents() {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; const add = b => { if (!b) return; x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]) };
+  for (const w of P.walls) if (w.lv === cur) add([Math.min(w.x1, w.x2) - w.t, Math.min(w.y1, w.y2) - w.t, Math.max(w.x1, w.x2) + w.t, Math.max(w.y1, w.y2) + w.t]); for (const c of P.columns) if (c.lv === cur) add(bboxOf({ k: 'col', id: c.id })); for (const d of P.draft) if (visible(d)) add(bboxOf({ k: 'd', id: d.id }));
+  return isFinite(x0) ? [x0, y0, x1, y1] : null;
+}
+function fitPlan() {
+  const r = cv.getBoundingClientRect(); if (!r.width) return;
+  const ex = extents(), [x0, y0, x1, y1] = ex || [0, 0, 0, 0];
+  if (!ex) { cam.s = 40; cam.ox = r.width / 2; cam.oy = r.height / 2; return drawPlan() }
+  cam.s = Math.max(0.02, Math.min(200, Math.min((r.width - 80) / Math.max(x1 - x0, 1), (r.height - 110) / Math.max(y1 - y0, 1))));
+  cam.ox = r.width / 2 - (x0 + x1) / 2 * cam.s; cam.oy = r.height / 2 + 18 - (y0 + y1) / 2 * cam.s; drawPlan();
+}
+function wallPoly(e) { const h = e.w.t / 2, nx = -e.uy * h, ny = e.ux * h; return [[e.ax + nx, e.ay + ny], [e.bx + nx, e.by + ny], [e.bx - nx, e.by - ny], [e.ax - nx, e.ay - ny]] }
+function path(pts, open) { cx.beginPath(); pts.forEach((p, i) => { const [x, y] = W2S(p[0], p[1]); i ? cx.lineTo(x, y) : cx.moveTo(x, y) }); if (!open) cx.closePath() }
+
+function drawPlan() {
+  const r = PLOT ? { width: PLOT.w, height: PLOT.h } : cv.getBoundingClientRect(), w = r.width, h = r.height; if (!w) return;
+  cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fillRect(0, 0, w, h);
+  if (!PLOT) {
+  const step = cam.s > 60 ? 0.5 : cam.s > 15 ? 1 : cam.s > 4 ? 5 : 10, tl = S2W(0, 0), br = S2W(w, h); cx.lineWidth = 1;
+  for (let gx = Math.floor(tl.x / step) * step; gx <= br.x; gx += step) { const [sx] = W2S(gx, 0); cx.strokeStyle = Math.abs(gx % 5) < 1e-6 ? '#24324a' : '#162236'; cx.beginPath(); cx.moveTo(sx, 0); cx.lineTo(sx, h); cx.stroke() }
+  for (let gy = Math.floor(tl.y / step) * step; gy <= br.y; gy += step) { const [, sy] = W2S(0, gy); cx.strokeStyle = Math.abs(gy % 5) < 1e-6 ? '#24324a' : '#162236'; cx.beginPath(); cx.moveTo(0, sy); cx.lineTo(w, sy); cx.stroke() }
+  const [ox, oy] = W2S(0, 0); cx.strokeStyle = '#3b4d6b'; cx.beginPath(); cx.moveTo(ox - 10, oy); cx.lineTo(ox + 10, oy); cx.moveTo(ox, oy - 10); cx.lineTo(ox, oy + 10); cx.stroke();
+  }
+  const lvs = [...P.levels].sort((a, b) => a.elev - b.elev), li = lvs.findIndex(l => l.id === cur);
+  if (li > 0 && !PLOT) { cx.fillStyle = '#1c2840'; for (const e of extendedWalls(P, lvs[li - 1].id)) { path(wallPoly(e)); cx.fill() } }
+  const hv = (k, id) => !PLOT && hover && hover.k === k && hover.id === id;
+  if (F.found) drawFootings();
+  for (const d of P.draft) if (visible(d) && d.k === 'hatch') drawItem(d, isSel('d', d.id) ? '#fbbf24' : hv('d', d.id) ? '#cbd5e1' : null);
+  for (const e of extendedWalls(P, cur)) {
+    const isS = isSel('wall', e.w.id), isH = hv('wall', e.w.id);
+    path(wallPoly(e)); cx.fillStyle = PLOT ? '#9a9a9a' : isS ? '#b7791f' : isH ? '#64748b' : e.w.type === 'b100' ? '#8b96a8' : '#a3aec0'; cx.fill();
+    cx.strokeStyle = PLOT ? '#000000' : isS ? '#fbbf24' : '#e2e8f0'; cx.lineWidth = PLOT ? 0.5 * U() : isS ? 2 : 1; cx.stroke();
+    if (!F.found) for (const o of openingsOf(P, e.w.id)) drawOpening(e, o);
+    if (F.dims && !PLOT && !F.found && e.L * cam.s > 50) { const mx = (e.w.x1 + e.w.x2) / 2, my = (e.w.y1 + e.w.y2) / 2, [sx, sy] = W2S(mx - e.uy * (e.w.t / 2 + 0.35), my + e.ux * (e.w.t / 2 + 0.35));
+      cx.save(); cx.translate(sx, sy); let a = Math.atan2(e.uy, e.ux); if (a > Math.PI / 2 || a < -Math.PI / 2) a += Math.PI; cx.rotate(a);
+      cx.fillStyle = isS ? '#fbbf24' : '#9fb3cf'; cx.font = '11px "JetBrains Mono",monospace'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText(nf(e.L, 2) + ' m', 0, 0); cx.restore() }
+  }
+  for (const c of P.columns.filter(c => c.lv === cur)) { const [sx, sy] = W2S(c.x - c.s / 2, c.y - c.s / 2), isS = isSel('col', c.id);
+    cx.fillStyle = PLOT ? '#000000' : isS ? '#fbbf24' : '#a78bfa'; cx.fillRect(sx, sy, c.s * cam.s, c.s * cam.s); cx.strokeStyle = PLOT ? '#000000' : '#ede9fe'; cx.lineWidth = U(); cx.strokeRect(sx, sy, c.s * cam.s, c.s * cam.s) }
+  for (const d of P.draft) if (visible(d) && d.k !== 'hatch') drawItem(d, isSel('d', d.id) ? '#fbbf24' : hv('d', d.id) ? '#ffffff' : null);
+  if (F.found && F._labels) F._labels();
+  if (PLOT) return;
+  if ((tool === 'select' || st.step === 'pick') && S.length <= 40) for (const s of S) for (const g of gripsOf(s)) { const [sx, sy] = W2S(g.x, g.y); cx.fillStyle = '#0284c7'; cx.fillRect(sx - 5, sy - 5, 10, 10); cx.strokeStyle = '#fff'; cx.lineWidth = 1; cx.strokeRect(sx - 5, sy - 5, 10, 10) }
+  drawPreview();
+  if (box && box.b) { const [ax, ay] = W2S(box.a.x, box.a.y), [bx, by] = W2S(box.b.x, box.b.y), crossing = bx < ax;
+    cx.fillStyle = crossing ? '#14532d' : '#0c4a6e'; cx.globalAlpha = 0.35; cx.fillRect(ax, ay, bx - ax, by - ay); cx.globalAlpha = 1;
+    cx.strokeStyle = crossing ? '#4ade80' : '#38bdf8'; cx.lineWidth = 1.5; cx.setLineDash(crossing ? [6, 4] : []); cx.strokeRect(ax, ay, bx - ax, by - ay); cx.setLineDash([]) }
+}
+function drawFootings() {
+  const FD = foundations(P), dash = PLOT ? [2 * U(), 1.2 * U()] : [6, 4], conc = PLOT ? '#000000' : '#94a3b8';
+  const rect = (ax, ay, bx, by, ux, uy, hw) => { const nx = -uy * hw, ny = ux * hw; return [[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]] };
+  const lab = (x, y, t, a = 0) => { const [sx, sy] = W2S(x, y), hp = PLOT ? 2.2 * U() : 11; cx.save(); cx.translate(sx, sy); if (a > Math.PI / 2 || a < -Math.PI / 2) a += Math.PI; cx.rotate(a); cx.font = `600 ${hp}px Inter, sans-serif`; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillStyle = PLOT ? '#000' : '#fbbf24'; cx.fillText(t, 0, 0); cx.restore() };
+  for (const t of FD.strips) { const pts = rect(t.ax, t.ay, t.bx, t.by, t.ux, t.uy, t.fw / 2); if (!PLOT) { cx.fillStyle = '#1e293b'; path(pts); cx.fill() } drawFill(pts, 'dots', 0.6, conc); cx.setLineDash(dash); cx.strokeStyle = isSel('wall', t.w.id) ? '#fbbf24' : PLOT ? '#000' : '#cbd5e1'; cx.lineWidth = PLOT ? 0.35 * U() : 1.2; path(pts); cx.stroke(); cx.setLineDash([]) }
+  for (const p of FD.pads) { const h = p.pw / 2, pts = [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]]; if (!PLOT) { cx.fillStyle = '#1e293b'; path(pts); cx.fill() } drawFill(pts, 'dots', 0.6, conc); cx.setLineDash(dash); cx.strokeStyle = isSel('col', p.c.id) ? '#fbbf24' : PLOT ? '#000' : '#cbd5e1'; cx.lineWidth = PLOT ? 0.35 * U() : 1.2; path(pts); cx.stroke(); cx.setLineDash([]) }
+  F._labels = () => { for (const t of FD.strips) if (D(t.bx - t.ax, t.by - t.ay) * cam.s > 70) { const o = t.fw / 2 + 0.25; lab((t.ax + t.bx) / 2 - t.uy * o, (t.ay + t.by) / 2 + t.ux * o, t.mark, Math.atan2(t.uy, t.ux)) } for (const p of FD.pads) lab(p.c.x + p.pw / 2 + 0.3, p.c.y - p.pw / 2 - 0.2, p.mark) };
+}
+function drawOpening(e, o, ghost) {
+  const w = e.w, ux = e.ux, uy = e.uy, a = o.off - o.w / 2, b = o.off + o.w / 2, h = w.t / 2 + 0.01, nx = -uy, ny = ux;
+  const P0 = [w.x1 + ux * a, w.y1 + uy * a], P1 = [w.x1 + ux * b, w.y1 + uy * b];
+  path([[P0[0] + nx * h, P0[1] + ny * h], [P1[0] + nx * h, P1[1] + ny * h], [P1[0] - nx * h, P1[1] - ny * h], [P0[0] - nx * h, P0[1] - ny * h]]);
+  const isS = isSel('open', o.id); cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fill();
+  cx.strokeStyle = PLOT ? '#000000' : ghost || isS ? '#fbbf24' : o.kind === 'door' ? '#fb923c' : '#38bdf8'; cx.lineWidth = PLOT ? 0.25 * U() : isS ? 2.2 : 1.5;
+  if (o.kind === 'window') { for (const k of [-0.35, 0.35]) { cx.beginPath(); const [x0, y0] = W2S(P0[0] + nx * h * k, P0[1] + ny * h * k), [x1, y1] = W2S(P1[0] + nx * h * k, P1[1] + ny * h * k); cx.moveTo(x0, y0); cx.lineTo(x1, y1); cx.stroke() } cx.stroke() }
+  else { const [hx, hy] = W2S(P0[0] + nx * h, P0[1] + ny * h), r = o.w * cam.s, a0 = Math.atan2(uy, ux);
+    cx.beginPath(); cx.moveTo(hx, hy); cx.lineTo(hx + Math.cos(a0 + Math.PI / 2) * r, hy + Math.sin(a0 + Math.PI / 2) * r); cx.stroke();
+    cx.setLineDash([4 * U() / (PLOT ? 3 : 1), 3 * U() / (PLOT ? 3 : 1)]); cx.beginPath(); cx.arc(hx, hy, r, a0, a0 + Math.PI / 2); cx.stroke(); cx.setLineDash([]) }
+}
+function drawItem(d, over) {
+  const col = over || pcol(colOf(d)); cx.strokeStyle = col; cx.fillStyle = col; cx.lineWidth = PLOT ? Math.max(0.5, (d.lw || 0.25) * PLOT.pxmm) : Math.max(1, (d.lw || 0.25) / 0.25) * (over === '#fbbf24' ? 1.5 : 1);
+  const lt = LTYPES[d.lt || 'cont']?.[1]; cx.setLineDash(lt && d.k !== 'text' && d.k !== 'dim' ? lt.map(v => Math.max(2, v * cam.s)) : []);
+  const L = (a, b) => { const [p, q] = W2S(a.x, a.y), [r, s] = W2S(b.x, b.y); cx.moveTo(p, q); cx.lineTo(r, s) };
+  switch (d.k) {
+    case 'line': cx.beginPath(); L({ x: d.x1, y: d.y1 }, { x: d.x2, y: d.y2 }); cx.stroke(); break;
+    case 'pline': if (d.fill && d.closed) { drawFill(d.pts, d.fill, d.fsc, fillCol(d)); cx.strokeStyle = col; } path(d.pts, !d.closed); cx.stroke(); break;
+    case 'circle': case 'arc': { if (d.fill && d.k === 'circle') { drawFill(fillPts(d), d.fill, d.fsc, fillCol(d)); cx.strokeStyle = col } const [sx, sy] = W2S(d.cx, d.cy); cx.beginPath(); if (d.k === 'circle') cx.arc(sx, sy, d.r * cam.s, 0, PI2); else cx.arc(sx, sy, d.r * cam.s, d.a0, d.a0 + nang(d.a1 - d.a0)); cx.stroke(); break }
+    case 'text': { const hp = d.h * cam.s; if (hp < 2) break; const [sx, sy] = W2S(d.x, d.y); cx.save(); cx.translate(sx, sy); cx.rotate(d.rot || 0); cx.font = `${hp}px Inter, sans-serif`; cx.textAlign = 'left'; cx.textBaseline = 'alphabetic'; cx.fillText(d.s, 0, 0); cx.restore(); break }
+    case 'dim': drawDim(d); break;
+    case 'hatch': drawHatch(d, col, !!over); break;
+    case 'ellipse': case 'spline': { const q = curvePts(d); if (d.fill && FILLABLE(d)) { drawFill(q, d.fill, d.fsc, fillCol(d)); cx.strokeStyle = col } path(q, d.k === 'spline' && !d.closed); cx.stroke(); break }
+    case 'insert': { blockDepth++; try { for (const it of blockItems(d)) drawItem(it, over) } finally { blockDepth-- } break }
+  }
+  cx.setLineDash([]);
+}
+function drawDim(d) {
+  const g = dimG(d), [Ax, Ay] = W2S(g.A.x, g.A.y), [Bx, By] = W2S(g.B.x, g.B.y), [ax, ay] = W2S(g.a.x, g.a.y), [bx, by] = W2S(g.b.x, g.b.y);
+  const ext = (px, py, qx, qy) => { const L = D(qx - px, qy - py); if (L < 4) return; const ux = (qx - px) / L, uy = (qy - py) / L; const u = PLOT ? U() : 1, g0 = PLOT ? 1 : 3, g1 = PLOT ? 2 : 5; cx.moveTo(px + ux * g0 * u, py + uy * g0 * u); cx.lineTo(qx + ux * g1 * u, qy + uy * g1 * u) };
+  cx.lineWidth = PLOT ? 0.18 * U() : 1; cx.beginPath(); ext(ax, ay, Ax, Ay); ext(bx, by, Bx, By); cx.moveTo(Ax, Ay); cx.lineTo(Bx, By); cx.stroke();
+  const L = D(Bx - Ax, By - Ay) || 1, ux = (Bx - Ax) / L, uy = (By - Ay) / L, tk = PLOT ? 1.1 * U() : 4.2, tx = (ux - uy) * tk, ty = (ux + uy) * tk;
+  cx.lineWidth = PLOT ? 0.5 * U() : 2; cx.beginPath(); for (const [X, Y] of [[Ax, Ay], [Bx, By]]) { cx.moveTo(X - tx, Y - ty); cx.lineTo(X + tx, Y + ty) } cx.stroke();
+  const hp = d.h * cam.s; if (hp < 4) return;
+  cx.save(); cx.translate((Ax + Bx) / 2, (Ay + By) / 2); let a = Math.atan2(uy, ux); if (a > Math.PI / 2 || a <= -Math.PI / 2) a += Math.PI; cx.rotate(a);
+  cx.font = `${hp}px Inter, sans-serif`; cx.textAlign = 'center'; cx.textBaseline = 'bottom'; cx.fillText(dimText(g), 0, -(PLOT ? 0.7 * U() : 2)); cx.restore();
+}
+function drawHatch(d, col, hl) { drawFill(d.pts, d.pat, d.sc, col); if (hl) { path(d.pts); cx.strokeStyle = '#fbbf24'; cx.lineWidth = 2; cx.stroke() } }
+function fillPts(d) { return d.k === 'circle' ? Array.from({ length: 48 }, (_, i) => [d.cx + d.r * Math.cos(i / 48 * PI2), d.cy + d.r * Math.sin(i / 48 * PI2)]) : d.k === 'pline' || d.k === 'hatch' ? d.pts : curvePts(d) }
+function fillCol(d) { if (d.fc) return pcol(d.fc); if (d.fill === 'solid') return PLOT ? (PLOT.mono ? '#c8c8c8' : '#94a3b8') : '#475569'; return PLOT ? '#000000' : pcol(colOf(d)) }
+function drawFill(pts, pat, sc, col) {
+  if (!pts || pts.length < 3) return;
+  cx.save(); path(pts);
+  if (pat === 'solid') { cx.fillStyle = col; cx.fill(); cx.restore(); return }
+  cx.clip(); let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y) }
+  const sp = 0.2 * (sc || 1), k = PLOT ? U() * 0.35 : 1; cx.strokeStyle = col; cx.fillStyle = col; cx.lineWidth = PLOT ? 0.13 * U() : 1; cx.setLineDash([]);
+  if (sp * cam.s < 3) { cx.globalAlpha = 0.3; cx.fill(); cx.restore(); return }
+  if ((x1 - x0) * (y1 - y0) / (sp * sp) > 60000) { cx.globalAlpha = 0.3; cx.fill(); cx.restore(); return }
+  const L = (ax, ay, bx, by) => { const [p, q] = W2S(ax, ay), [r, s] = W2S(bx, by); cx.moveTo(p, q); cx.lineTo(r, s) };
+  const rnd = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v) };
+  cx.beginPath();
+  if (pat === 'ansi31' || pat === 'cross' || pat === 'steel') for (let c = x0 + y0; c <= x1 + y1; c += sp * (pat === 'steel' ? 2 : 1.4142)) { L(x0, c - x0, x1, c - x1); if (pat === 'steel') L(x0, c + sp * 0.4 - x0, x1, c + sp * 0.4 - x1) }
+  if (pat === 'cross') for (let c = x0 - y1; c <= x1 - y0; c += sp * 1.4142) L(x0, x0 - c, x1, x1 - c);
+  if (pat === 'brick') { let row = 0; for (let y = y0; y <= y1; y += sp, row++) { L(x0, y, x1, y); for (let x = x0 + (row % 2) * sp; x <= x1; x += sp * 2) L(x, y, x, y + sp) } }
+  if (pat === 'wood') { const g = sp * 0.45; for (let y = y0; y <= y1 + g; y += g) { let first = true; for (let x = x0; x <= x1 + g; x += g * 0.5) { const yy = y + Math.sin(x / sp * 2.2 + y * 3) * g * 0.28; const [p, q] = W2S(x, yy); first ? cx.moveTo(p, q) : cx.lineTo(p, q); first = false } } }
+  if (pat === 'earth') { const c = sp * 1.2; for (let i = 0, y = y0; y <= y1; y += c, i++) for (let j = 0, x = x0; x <= x1; x += c, j++) for (let n = 1; n <= 3; n++) { const o = c * n / 4; (i + j) % 2 ? L(x + c * 0.15, y + o, x + c * 0.85, y + o) : L(x + o, y + c * 0.15, x + o, y + c * 0.85) } }
+  if (pat === 'insul') { const hgt = sp * 1.5; for (let y = y0; y <= y1; y += hgt) { let up = 0; const [p, q] = W2S(x0, y); cx.moveTo(p, q); for (let x = x0; x <= x1 + sp; x += sp * 0.5) { up = 1 - up; const [a, b] = W2S(x, y + up * hgt); cx.lineTo(a, b) } } }
+  cx.stroke();
+  if (pat === 'dots') { let row = 0; for (let y = y0; y <= y1; y += sp * 0.8, row++) for (let x = x0 + (row % 3) * sp * 0.33; x <= x1; x += sp) { const [p, q] = W2S(x, y); cx.fillRect(p - k, q - k, 2 * k, 2 * k); if ((row + Math.round(x / sp)) % 4 === 0) { cx.beginPath(); cx.moveTo(p + 4 * k, q - 3 * k); cx.lineTo(p + 8 * k, q + 3 * k); cx.lineTo(p + k, q + 3 * k); cx.closePath(); cx.stroke() } } }
+  if (pat === 'sand') { const g = sp * 0.35; for (let y = y0; y <= y1; y += g) for (let x = x0; x <= x1; x += g) { const [p, q] = W2S(x + rnd(x, y) * g, y + rnd(y, x) * g); cx.fillRect(p - k * 0.6, q - k * 0.6, 1.2 * k, 1.2 * k) } }
+  if (pat === 'gravel') { const g = sp * 0.7; for (let y = y0; y <= y1; y += g) for (let x = x0; x <= x1; x += g) { const [p, q] = W2S(x + rnd(x, y) * g * 0.6, y + rnd(y, x) * g * 0.6); cx.beginPath(); cx.ellipse(p, q, (0.18 + rnd(x + 1, y) * 0.12) * sp * cam.s, (0.12 + rnd(x, y + 1) * 0.08) * sp * cam.s, rnd(x, x) * 3, 0, PI2); cx.stroke() } }
+  cx.restore();
+}
+function ghost(f, o) {
+  if (S.length > 200) return;
+  for (const s of S) {
+    const e = find(s); if (!e || s.k === 'open') continue; const c = JSON.parse(JSON.stringify(e));
+    if (s.k === 'wall') { const q1 = f({ x: c.x1, y: c.y1 }), q2 = f({ x: c.x2, y: c.y2 }); cx.strokeStyle = '#38bdf8'; cx.lineWidth = Math.max(2, c.t * cam.s * (o.k || 1)); cx.globalAlpha = 0.6; cx.beginPath(); const [a, b] = W2S(q1.x, q1.y), [g, h] = W2S(q2.x, q2.y); cx.moveTo(a, b); cx.lineTo(g, h); cx.stroke(); cx.globalAlpha = 1; continue }
+    if (s.k === 'col') { const q = f(c); const [a, b] = W2S(q.x - c.s / 2, q.y - c.s / 2); cx.strokeStyle = '#38bdf8'; cx.strokeRect(a, b, c.s * cam.s, c.s * cam.s); continue }
+    xfPure(c, f, o); drawItem(c, '#38bdf8');
+  }
+}
+function xfPure(c, f, o) { xf('d', c, f, o.flip, o.k ?? 1, o.ang || 0) }
+const NOSNAP = ['trim', 'extend', 'fillet', 'offset', 'match', 'door', 'window'];
+function lbl(x, y, t) { cx.font = '600 12px "JetBrains Mono",monospace'; const m = cx.measureText(t).width; cx.fillStyle = '#0284c7'; cx.fillRect(x + 10, y - 22, m + 12, 20); cx.fillStyle = '#fff'; cx.textAlign = 'left'; cx.textBaseline = 'alphabetic'; cx.fillText(t, x + 16, y - 8) }
+function rubber(a, p, w) { const [x1, y1] = W2S(a.x, a.y), [x2, y2] = W2S(p.x, p.y); cx.strokeStyle = '#38bdf8'; cx.lineWidth = w || 1.5; cx.beginPath(); cx.moveTo(x1, y1); cx.lineTo(x2, y2); cx.stroke(); cx.lineWidth = 1 }
+function drawPreview() {
+  const p = snapPt || cursor;
+  T[tool]?.preview?.(p);
+  if (hover?.k === 'place') drawOpening(hover.e, hover.o, true);
+  if (snapPt && snapPt.kind !== 'grid' && tool !== 'select') {
+    const [sx, sy] = W2S(snapPt.x, snapPt.y), k = snapPt.kind; cx.strokeStyle = { end: '#34d399', mid: '#fbbf24', int: '#f87171', cen: '#e879f9', quad: '#e879f9', perp: '#22d3ee', node: '#f8fafc', polar: '#38bdf8' }[k] || '#38bdf8'; cx.lineWidth = 2; cx.beginPath();
+    if (k === 'end' || k === 'node') cx.rect(sx - 6, sy - 6, 12, 12);
+    else if (k === 'mid') { cx.moveTo(sx, sy - 7); cx.lineTo(sx + 7, sy + 5); cx.lineTo(sx - 7, sy + 5); cx.closePath() }
+    else if (k === 'int') { cx.moveTo(sx - 6, sy - 6); cx.lineTo(sx + 6, sy + 6); cx.moveTo(sx + 6, sy - 6); cx.lineTo(sx - 6, sy + 6) }
+    else if (k === 'cen') cx.arc(sx, sy, 6, 0, PI2);
+    else if (k === 'quad') { cx.moveTo(sx, sy - 7); cx.lineTo(sx + 7, sy); cx.lineTo(sx, sy + 7); cx.lineTo(sx - 7, sy); cx.closePath() }
+    else if (k === 'perp') { cx.moveTo(sx - 6, sy + 6); cx.lineTo(sx + 6, sy + 6); cx.moveTo(sx, sy + 6); cx.lineTo(sx, sy - 6) }
+    else if (k === 'polar') { cx.setLineDash([4, 4]); const a = T[tool]?.anchor?.(); if (a) { const [ax, ay] = W2S(a.x, a.y), L = 4000, ux = sx - ax, uy = sy - ay, l = D(ux, uy) || 1; cx.moveTo(ax, ay); cx.lineTo(ax + ux / l * L, ay + uy / l * L) } }
+    cx.stroke(); cx.setLineDash([]);
+    const name = { end: 'Endpoint', mid: 'Midpoint', int: 'Intersection', cen: 'Centre', quad: 'Quadrant', perp: 'Perpendicular', node: 'Insertion', polar: 'Polar ' + Math.round(nang(-Math.atan2(snapPt.y - (T[tool]?.anchor?.()?.y ?? 0), snapPt.x - (T[tool]?.anchor?.()?.x ?? 0))) * 180 / Math.PI) + '°' }[k];
+    if (name) { cx.font = '600 10px Inter, sans-serif'; const m = cx.measureText(name).width; cx.fillStyle = '#0a0f1a'; cx.fillRect(sx + 9, sy + 8, m + 8, 15); cx.fillStyle = '#e2e8f0'; cx.textAlign = 'left'; cx.textBaseline = 'alphabetic'; cx.fillText(name, sx + 13, sy + 19) }
+  }
+}
+
+/* ---------------- snapping & picking ---------------- */
+function snap(raw, anchor) {
+  const tol = (lastPtr === 'touch' ? 20 : 12) / cam.s; let best = null, bd = tol;
+  const c = (x, y, kind) => { const d = D(raw.x - x, raw.y - y); if (d < bd) { bd = d; best = { x, y, kind } } };
+  if (F.osnap) {
+    const segs = levelSegs(), circs = levelCircs();
+    for (const s of segs) { if (s.end) { c(s.a.x, s.a.y, 'end'); c(s.b.x, s.b.y, 'end') } if (s.mid) c((s.a.x + s.b.x) / 2, (s.a.y + s.b.y) / 2, 'mid') }
+    for (const k of circs) { c(k.cx, k.cy, 'cen'); if (k.a0 == null) for (let i = 0; i < 4; i++) { const q = pa(k, i * Math.PI / 2); c(q.x, q.y, 'quad') } else { const p0 = pa(k, k.a0), p1 = pa(k, k.a1), pm = pa(k, k.a0 + nang(k.a1 - k.a0) / 2); c(p0.x, p0.y, 'end'); c(p1.x, p1.y, 'end'); c(pm.x, pm.y, 'mid') } }
+    for (const cl of P.columns) if (cl.lv === cur) c(cl.x, cl.y, 'end');
+    for (const d of P.draft) if (visible(d) && d.k === 'text') c(d.x, d.y, 'node');
+    for (const d of P.draft) if (visible(d)) { if (d.k === 'ellipse') { c(d.cx, d.cy, 'cen'); const co = Math.cos(d.rot || 0), si = Math.sin(d.rot || 0); for (const [u, v] of [[d.rx, 0], [-d.rx, 0], [0, d.ry], [0, -d.ry]]) c(d.cx + u * co - v * si, d.cy + u * si + v * co, 'quad') } else if (d.k === 'spline') { for (const q of d.pts) c(q[0], q[1], 'node'); c(d.pts[0][0], d.pts[0][1], 'end'); c(d.pts.at(-1)[0], d.pts.at(-1)[1], 'end') } else if (d.k === 'insert') c(d.x, d.y, 'node') }
+    for (const d of P.draft) if (visible(d) && d.k === 'dim') { const g = dimG(d); c(g.A.x, g.A.y, 'end'); c(g.B.x, g.B.y, 'end') }
+    if (!best) {
+      const near = segs.filter(s => segDist(raw, s.a, s.b) < tol);
+      for (let i = 0; i < near.length; i++) {
+        for (let j = i + 1; j < near.length; j++) { const r = lineX(near[i].a, near[i].b, near[j].a, near[j].b); if (r && r.t >= -1e-6 && r.t <= 1 + 1e-6 && r.u >= -1e-6 && r.u <= 1 + 1e-6) c(r.x, r.y, 'int') }
+        for (const k of circs) for (const t of lineCirc(near[i].a, near[i].b, k)) if (t >= 0 && t <= 1) { const x = near[i].a.x + (near[i].b.x - near[i].a.x) * t, y = near[i].a.y + (near[i].b.y - near[i].a.y) * t; if (k.a0 == null || angIn(Math.atan2(y - k.cy, x - k.cx), k.a0, k.a1)) c(x, y, 'int') }
+      }
+      if (!best && anchor) for (const s of near) { const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, L2 = dx * dx + dy * dy; if (!L2) continue; const t = ((anchor.x - s.a.x) * dx + (anchor.y - s.a.y) * dy) / L2; if (t >= 0 && t <= 1) c(s.a.x + dx * t, s.a.y + dy * t, 'perp') }
+    }
+    if (best) return best;
+  }
+  let p = { x: raw.x, y: raw.y, kind: 'grid' };
+  if (anchor && !F.ortho && F.polar) { const dx = p.x - anchor.x, dy = p.y - anchor.y, L = D(dx, dy), a = Math.atan2(dy, dx), an = Math.round(a / (Math.PI / 12)) * (Math.PI / 12);
+    if (L > 0 && Math.abs(a - an) < 0.06) { let l = L * Math.cos(a - an); if (F.snap) l = Math.round(l / 0.05) * 0.05; return { x: anchor.x + Math.cos(an) * l, y: anchor.y + Math.sin(an) * l, kind: 'polar' } } }
+  if (F.ortho && anchor) { if (Math.abs(p.x - anchor.x) > Math.abs(p.y - anchor.y)) p.y = anchor.y; else p.x = anchor.x }
+  if (F.snap) { const g = 0.05; if (!(F.ortho && anchor) || p.y !== anchor.y) p.y = Math.round(p.y / g) * g; if (!(F.ortho && anchor) || p.x !== anchor.x) p.x = Math.round(p.x / g) * g }
+  return p;
+}
+function nearestWall(p, maxD) { let best = null, bd = maxD;
+  for (const w of P.walls.filter(w => w.lv === cur)) { const L = wallLen(w); if (L < 0.01) continue; const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, t = (p.x - w.x1) * ux + (p.y - w.y1) * uy;
+    if (t < 0 || t > L) continue; const d = Math.abs(-(p.x - w.x1) * uy + (p.y - w.y1) * ux); if (d < bd) { bd = d; best = { w, t, L } } }
+  return best }
+function pick(p, only) {
+  const tol = (lastPtr === 'touch' ? 14 : 7) / cam.s, ok = k => !only || only.includes(k);
+  if (ok('open')) for (const o of P.openings) { const w = P.walls.find(x => x.id === o.wall); if (!w || w.lv !== cur) continue; const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, t = (p.x - w.x1) * ux + (p.y - w.y1) * uy, d = Math.abs(-(p.x - w.x1) * uy + (p.y - w.y1) * ux);
+    if (Math.abs(t - o.off) <= o.w / 2 && d <= w.t / 2 + tol) return { k: 'open', id: o.id } }
+  if (ok('col')) for (const c of P.columns.filter(c => c.lv === cur)) { const h = F.found ? Math.max(c.s, c.pw ?? foundSet(P).pw) / 2 : c.s / 2; if (Math.abs(p.x - c.x) <= h + tol && Math.abs(p.y - c.y) <= h + tol) return { k: 'col', id: c.id } }
+  let best = null, bd = tol;
+  for (const d of P.draft) if (editable(d) && ok(d.k)) { const dd = distItem(d, p); if (dd < bd) { bd = dd; best = { k: 'd', id: d.id } } }
+  if (ok('wall')) for (const w of P.walls) if (w.lv === cur) { const hw = F.found && hasFooting(P, w) ? Math.max(w.t, w.fw ?? foundSet(P).fw) / 2 : w.t / 2, dd = Math.max(0, segDist(p, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }) - hw); if (dd < bd - 1e-9) { bd = dd; best = { k: 'wall', id: w.id } } }
+  return best;
+}
+function boxSelect(a, b) {
+  const crossing = b.x < a.x, x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y); let n = 0;
+  for (const s of allOnLevel()) { const bb = bboxOf(s); if (!bb) continue; const inside = bb[0] >= x0 && bb[2] <= x1 && bb[1] >= y0 && bb[3] <= y1, over = bb[0] <= x1 && bb[2] >= x0 && bb[1] <= y1 && bb[3] >= y0; if ((crossing ? over : inside) && !isSel(s.k, s.id)) { S.push(s); n++ } }
+  afterSelect();
+}
+function afterSelect() { renderSide(); renderProps(); refresh(); rebuild3D(); if (st.step === 'pick') log(S.length + ' selected. Pick more, or press Enter / right-click to carry on.') }
+function gripsOf(s) {
+  const e = find(s); if (!e) return []; const g = (x, y, set, anchor) => ({ x, y, set, anchor });
+  if (s.k === 'wall') return [1, 2].map(k => { const x = e['x' + k], y = e['y' + k], links = P.walls.filter(w => w !== e && w.lv === cur).flatMap(w => [1, 2].filter(kk => same(w['x' + kk], x) && same(w['y' + kk], y)).map(kk => [w, kk]));
+    return g(x, y, p => { e['x' + k] = r3(p.x); e['y' + k] = r3(p.y); for (const [w, kk] of links) { w['x' + kk] = r3(p.x); w['y' + kk] = r3(p.y) } }, k === 1 ? { x: e.x2, y: e.y2 } : { x: e.x1, y: e.y1 }) });
+  if (s.k === 'col') return [g(e.x, e.y, p => { e.x = r3(p.x); e.y = r3(p.y) })];
+  if (s.k !== 'd') return [];
+  const pt = (a, b, an) => g(e[a], e[b], p => { e[a] = r3(p.x); e[b] = r3(p.y) }, an);
+  switch (e.k) {
+    case 'line': return [pt('x1', 'y1', { x: e.x2, y: e.y2 }), pt('x2', 'y2', { x: e.x1, y: e.y1 })];
+    case 'dim': return [pt('x1', 'y1'), pt('x2', 'y2'), pt('ox', 'oy')];
+    case 'ellipse': return [pt('cx', 'cy'), g(e.cx + e.rx * Math.cos(e.rot || 0), e.cy + e.rx * Math.sin(e.rot || 0), p => { e.rx = r3(Math.max(0.01, D(p.x - e.cx, p.y - e.cy))); e.rot = Math.atan2(p.y - e.cy, p.x - e.cx) }, { x: e.cx, y: e.cy }), g(e.cx - e.ry * Math.sin(e.rot || 0), e.cy + e.ry * Math.cos(e.rot || 0), p => { e.ry = r3(Math.max(0.01, D(p.x - e.cx, p.y - e.cy))) }, { x: e.cx, y: e.cy })];
+    case 'insert': return [pt('x', 'y')];
+    case 'pline': case 'hatch': case 'spline': return e.pts.map((q, i) => g(q[0], q[1], p => { e.pts[i] = [r3(p.x), r3(p.y)] }, i ? { x: e.pts[i - 1][0], y: e.pts[i - 1][1] } : null));
+    case 'circle': return [pt('cx', 'cy'), g(e.cx + e.r, e.cy, p => { e.r = r3(Math.max(0.01, D(p.x - e.cx, p.y - e.cy))) }, { x: e.cx, y: e.cy })];
+    case 'arc': { const p0 = pa(e, e.a0), p1 = pa(e, e.a1); return [pt('cx', 'cy'), g(p0.x, p0.y, p => { e.a0 = Math.atan2(p.y - e.cy, p.x - e.cx) }), g(p1.x, p1.y, p => { e.a1 = Math.atan2(p.y - e.cy, p.x - e.cx) })] }
+    case 'text': return [pt('x', 'y')];
+  }
+  return [];
+}
+function gripHit(p) { const tol = (lastPtr === 'touch' ? 16 : 8) / cam.s; if (S.length > 40) return null; for (const s of S) for (const g of gripsOf(s)) if (D(g.x - p.x, g.y - p.y) < tol) return g; return null }
+function openingFit(p) {
+  const nw = nearestWall(p, 0.8); if (!nw) return null; const kind = tool === 'door' ? 'door' : 'window', d = P.defaults?.[kind] || (kind === 'door' ? { w: 0.9, h: 2.1, sill: 0 } : { w: 1.5, h: 1.2, sill: 0.9 });
+  if (nw.L < d.w + 0.1) return null; const off = Math.max(d.w / 2 + 0.05, Math.min(nw.L - d.w / 2 - 0.05, F.snap ? Math.round(nw.t / 0.05) * 0.05 : nw.t));
+  const clash = openingsOf(P, nw.w.id).some(o => Math.abs(o.off - off) < (o.w + d.w) / 2), e = extendedWalls(P, cur).find(e => e.w === nw.w);
+  return { k: 'place', e, clash, o: { id: uid('O'), wall: nw.w.id, kind, off, w: d.w, h: d.h, sill: d.sill } };
+}
+
+/* ---------------- tools ---------------- */
+function addWall(a, b) { if (D(b.x - a.x, b.y - a.y) < 0.05) return false; const ty = P.curType || 'b150';
+  edit(null, () => P.walls.push({ id: uid('W'), lv: cur, x1: r3(a.x), y1: r3(a.y), x2: r3(b.x), y2: r3(b.y), type: ty, t: WALL_TYPES[ty].t })); log('Wall ' + nf(D(b.x - a.x, b.y - a.y)) + ' m added.'); return true }
+function addRoom(a, b) { if (Math.abs(b.x - a.x) < 0.3 || Math.abs(b.y - a.y) < 0.3) return; const ty = P.curType || 'b150', pts = rectPts(a, b);
+  edit('Room ' + nf(Math.abs(b.x - a.x)) + ' × ' + nf(Math.abs(b.y - a.y)) + ' m added.', () => pts.forEach((p, i) => { const q = pts[(i + 1) % 4]; if (!P.walls.some(w => w.lv === cur && ((same(w.x1, p[0]) && same(w.y1, p[1]) && same(w.x2, q[0]) && same(w.y2, q[1])) || (same(w.x2, p[0]) && same(w.y2, p[1]) && same(w.x1, q[0]) && same(w.y1, q[1])))))
+    P.walls.push({ id: uid('W'), lv: cur, x1: p[0], y1: p[1], x2: q[0], y2: q[1], type: ty, t: WALL_TYPES[ty].t }) })) }
+const dist = (a, b) => D(b.x - a.x, b.y - a.y);
+const pv = { line(a, b) { rubber(a, b) }, rect(a, b) { const [p, q] = W2S(a.x, a.y), [r, s] = W2S(b.x, b.y); cx.strokeStyle = '#38bdf8'; cx.lineWidth = 1.5; cx.strokeRect(p, q, r - p, s - q) }, circ(c, r) { const [x, y] = W2S(c.x, c.y); cx.strokeStyle = '#38bdf8'; cx.lineWidth = 1.5; cx.beginPath(); cx.arc(x, y, r * cam.s, 0, PI2); cx.stroke() }, poly(pts, open) { cx.strokeStyle = '#38bdf8'; cx.lineWidth = 1.5; path(pts, open); cx.stroke() } };
+const chainTool = (name, mk) => ({
+  name, anchor: () => st.a,
+  prompt: () => st.a ? 'Next point: click, or type a length / @dx,dy / @length<angle. C closes, Enter stops.' : 'Click the start point (or type x,y).',
+  click(p) { if (!st.a) { st.a = st.f = p; st.n = 0 } else if (mk(st.a, p)) { st.a = p; st.n++ } },
+  option(c) { if (c === 'C' && st.a && st.n > 0) { mk(st.a, st.f); st = {}; return true } },
+  enter() { if (st.a) { st = {}; return true } },
+  preview(p) { if (st.a) { rubber(st.a, p, tool === 'wall' ? Math.max(3, WALL_TYPES[P.curType || 'b150'].t * cam.s) : 1.5); lbl(...W2S(p.x, p.y), nf(dist(st.a, p)) + ' m') } }
+});
+const T = {};
+T.select = { name: 'Command', prompt: () => S.length ? S.length + ' selected. Pick a Modify tool, drag a blue grip, or press Delete.' : 'Click objects to select (Shift-click removes). Drag left-to-right for a window, right-to-left for a crossing.' };
+T.wall = chainTool('Wall', addWall);
+T.line = chainTool('Line', (a, b) => { if (dist(a, b) < 1e-3) return false; addItem({ k: 'line', x1: r3(a.x), y1: r3(a.y), x2: r3(b.x), y2: r3(b.y) }, 'Line ' + nf(dist(a, b)) + ' m.'); return true });
+T.pline = { name: 'Polyline', anchor: () => st.pts?.at(-1) && { x: st.pts.at(-1)[0], y: st.pts.at(-1)[1] },
+  prompt: () => st.pts ? 'Next point (or type a length). C closes, Enter finishes.' : 'Click the start point.',
+  click(p) { (st.pts ||= []).push([r3(p.x), r3(p.y)]) },
+  finish(closed) { if (st.pts?.length >= 2) addItem({ k: 'pline', pts: st.pts, closed: !!closed && st.pts.length > 2 }, 'Polyline added.'); st = {} },
+  option(c) { if (c === 'C' && st.pts?.length > 2) { this.finish(true); return true } if (c === 'U' && st.pts?.length) { st.pts.pop(); return true } },
+  enter() { if (st.pts) { this.finish(false); return true } },
+  preview(p) { if (st.pts) { pv.poly([...st.pts, [p.x, p.y]], true); const a = this.anchor(); lbl(...W2S(p.x, p.y), nf(dist(a, p)) + ' m') } } };
+T.rect = { name: 'Room', anchor: () => st.a, prompt: () => st.a ? 'Opposite corner: click, or type width,depth (e.g. 9.14,7.32).' : 'Click the first corner of the room.',
+  click(p) { if (!st.a) st.a = p; else { addRoom(st.a, p); st = {} } }, rel: true,
+  preview(p) { if (st.a) { pv.rect(st.a, p); lbl(...W2S(p.x, p.y), nf(Math.abs(p.x - st.a.x)) + ' × ' + nf(Math.abs(p.y - st.a.y)) + ' m') } } };
+T.prect = { name: 'Rectangle', anchor: () => st.a, prompt: () => st.a ? 'Opposite corner: click, or type width,depth.' : 'Click the first corner.', rel: true,
+  click(p) { if (!st.a) st.a = p; else { if (Math.abs(p.x - st.a.x) > 1e-3 && Math.abs(p.y - st.a.y) > 1e-3) addItem({ k: 'pline', closed: true, pts: rectPts(st.a, p) }, 'Rectangle added.'); st = {} } },
+  preview(p) { if (st.a) { pv.rect(st.a, p); lbl(...W2S(p.x, p.y), nf(Math.abs(p.x - st.a.x)) + ' × ' + nf(Math.abs(p.y - st.a.y)) + ' m') } } };
+T.circle = { name: 'Circle', anchor: () => st.c, prompt: () => st.c ? 'Radius: click a point or type the radius (D then a number for diameter).' : 'Click the centre point.',
+  click(p) { if (!st.c) st.c = p; else this.value(dist(st.c, p)) },
+  value(n) { if (!st.c) return false; if (n > 0) { addItem({ k: 'circle', cx: r3(st.c.x), cy: r3(st.c.y), r: r3(st.diam ? n / 2 : n) }, 'Circle added.'); st = {} } },
+  option(c) { if (c === 'D' && st.c) { st.diam = true; log('Type the diameter.'); return true } },
+  preview(p) { if (st.c) { pv.circ(st.c, dist(st.c, p)); rubber(st.c, p); lbl(...W2S(p.x, p.y), 'R ' + nf(dist(st.c, p))) } } };
+T.arc = { name: 'Arc', anchor: () => st.pts?.at(-1), prompt: () => ['Click the start point of the arc.', 'Click a second point on the arc.', 'Click the end point.'][st.pts?.length || 0],
+  click(p) { (st.pts ||= []).push(p); if (st.pts.length === 3) { const a = arc3(...st.pts); if (!a) toast('Those three points are in a straight line'); else addItem({ k: 'arc', ...a }, 'Arc added.'); st = {} } },
+  preview(p) { if (st.pts?.length === 1) rubber(st.pts[0], p); if (st.pts?.length === 2) { const a = arc3(st.pts[0], st.pts[1], p); if (a) drawItem({ k: 'arc', ...a, layer: P.curLayer }, '#38bdf8') } } };
+T.polygon = { name: 'Polygon', anchor: () => st.c, prompt: () => !st.n ? 'Number of sides? Type it and press Enter (Enter alone = 6).' : st.c ? 'Click a corner, or type the radius.' : 'Click the centre.',
+  start() { st.n = null }, enter() { if (!st.n) { st.n = 6; return true } },
+  value(n) { if (!st.n) { if (n >= 3 && n <= 64) st.n = Math.round(n); else toast('Between 3 and 64 sides'); return } if (st.c && n > 0) this.click({ x: st.c.x + n, y: st.c.y }); else return false },
+  click(p) { if (!st.n) st.n = 6; if (!st.c) st.c = p; else { if (dist(st.c, p) > 1e-3) addItem({ k: 'pline', closed: true, pts: polyPts(st.n, st.c, p) }, st.n + '-sided polygon added.'); st = { n: st.n } } },
+  preview(p) { if (st.c) pv.poly(polyPts(st.n, st.c, p)) } };
+T.text = { name: 'Text', anchor: () => null, wantsText: () => !!st.p, prompt: () => st.p ? 'Type the text in the command box and press Enter.' : 'Click where the text starts.',
+  click(p) { st.p = p; setTimeout(() => $('#cmd').focus(), 0) },
+  text(s) { if (s) addItem({ k: 'text', x: r3(st.p.x), y: r3(st.p.y), s, h: dflt('textH', 0.25), rot: 0 }, 'Text added.'); st = {} },
+  preview(p) { if (st.p) { const [x, y] = W2S(st.p.x, st.p.y); cx.fillStyle = '#38bdf8'; cx.fillRect(x, y - dflt('textH', 0.25) * cam.s, 2, dflt('textH', 0.25) * cam.s) } } };
+const dimTool = (name, mode) => ({ name, anchor: () => st.pts?.at(-1), prompt: () => ['Click the first point to measure from.', 'Click the second point.', 'Click where the dimension line goes.'][st.pts?.length || 0],
+  click(p) { (st.pts ||= []).push(p); if (st.pts.length === 3) { const [a, b, o] = st.pts; if (dist(a, b) > 1e-3) addItem({ k: 'dim', mode, x1: r3(a.x), y1: r3(a.y), x2: r3(b.x), y2: r3(b.y), ox: r3(o.x), oy: r3(o.y), h: dflt('dimH', 0.2) }, 'Dimension added.'); st = {} } },
+  preview(p) { if (st.pts?.length === 1) rubber(st.pts[0], p); if (st.pts?.length === 2) drawItem({ k: 'dim', mode, x1: st.pts[0].x, y1: st.pts[0].y, x2: st.pts[1].x, y2: st.pts[1].y, ox: p.x, oy: p.y, h: dflt('dimH', 0.2), layer: P.curLayer }, '#38bdf8') } });
+T.dim = dimTool('Dim aligned', 'al'); T.dimli = dimTool('Dim linear', 'li');
+T.hatch = { name: 'Hatch', anchor: () => st.pts && { x: st.pts.at(-1)[0], y: st.pts.at(-1)[1] },
+  prompt: () => st.pts ? 'Click more corners. C or Enter closes and fills.' : 'Click inside a closed shape (rectangle, polygon, circle, closed polyline), or click corners to outline an area.',
+  click(p) { if (!st.pts) { const b = boundaryAt(p); if (b) return this.make(b); st.pts = [] } st.pts.push([r3(p.x), r3(p.y)]) },
+  make(pts) { if (pts.length < 3) return toast('Need at least 3 corners'); addItem({ k: 'hatch', pts: pts.map(q => [...q]), pat: dflt('hatch', 'ansi31'), sc: 1 }, 'Hatch added: ' + nf(polyArea(pts)) + ' m².'); st = {} },
+  option(c) { if (c === 'C' && st.pts) { this.make(st.pts); return true } }, enter() { if (st.pts) { this.make(st.pts); return true } },
+  preview(p) { if (st.pts?.length) pv.poly([...st.pts, [p.x, p.y]], false) } };
+T.measure = { name: 'Distance', anchor: () => st.a, prompt: () => st.a ? 'Click the second point.' : 'Click the first point to measure.',
+  click(p) { if (!st.a) { st.a = p; st.done = null } else { st.done = [st.a, p]; st.a = null; const dx = p.x - st.done[0].x, dy = st.done[0].y - p.y; log('Distance ' + nf(D(dx, dy), 3) + ' m   ΔX ' + nf(dx, 3) + '   ΔY ' + nf(dy, 3) + '   angle ' + nf(nang(Math.atan2(dy, dx)) * 180 / Math.PI, 1) + '°') } },
+  preview(p) { const m = st.a ? [st.a, p] : st.done; if (m) { const [a, b] = [W2S(m[0].x, m[0].y), W2S(m[1].x, m[1].y)]; cx.strokeStyle = '#34d399'; cx.lineWidth = 2; cx.beginPath(); cx.moveTo(...a); cx.lineTo(...b); cx.stroke(); lbl(b[0], b[1], nf(dist(m[0], m[1]), 3) + ' m') } } };
+T.door = { name: 'Door', prompt: () => 'Click on a wall to place a door.', click(p) { placeOpening(p) } };
+T.window = { name: 'Window', prompt: () => 'Click on a wall to place a window.', click(p) { placeOpening(p) } };
+T.column = { name: 'Column', anchor: () => null, prompt: () => 'Click to place a column (snaps to wall ends).', click(p) { edit('Column placed.', () => P.columns.push({ id: uid('C'), lv: cur, x: r3(p.x), y: r3(p.y), s: dflt('col', 0.3) })) } };
+function placeOpening(p) { const f = openingFit(p); if (!f) return toast('Click on a wall long enough for a ' + tool); if (f.clash) return toast('That overlaps another opening'); edit(tool === 'door' ? 'Door placed.' : 'Window placed.', () => P.openings.push(f.o)) }
+// modify tools (work on the selection; pick objects first if none are selected)
+const dirPt = (a, n) => { const p = snapPt || cursor; let dx = p.x - a.x, dy = p.y - a.y; const l = D(dx, dy); if (l < 1e-9) { dx = 1; dy = 0 } else { dx /= l; dy /= l } return { x: a.x + dx * n, y: a.y + dy * n } };
+const rotF = (b, a) => p => { const dx = p.x - b.x, dy = p.y - b.y, c = Math.cos(a), s = Math.sin(a); return { x: b.x + dx * c - dy * s, y: b.y + dx * s + dy * c } };
+const mirF = (a, b) => { const L = dist(a, b) || 1, ux = (b.x - a.x) / L, uy = (b.y - a.y) / L; return p => { const dx = p.x - a.x, dy = p.y - a.y, d = dx * ux + dy * uy; return { x: a.x + 2 * d * ux - dx, y: a.y + 2 * d * uy - dy } } };
+const sclF = (b, k) => p => ({ x: b.x + (p.x - b.x) * k, y: b.y + (p.y - b.y) * k });
+const done = () => setTool('select', true);
+T.move = { name: 'Move', sel: 1, first: 'base', anchor: () => st.base, prompt: () => st.step === 'base' ? 'Click the base point.' : 'Click where it goes, or type a distance / @dx,dy.',
+  click(p) { if (st.step === 'base') { st.base = p; st.step = 'to' } else { const dx = p.x - st.base.x, dy = p.y - st.base.y; xformSel(q => ({ x: q.x + dx, y: q.y + dy }), { mv: { x: dx, y: dy } }, 'Moved ' + nf(D(dx, dy)) + ' m.'); done() } },
+  value(n) { if (st.step !== 'to') return false; this.click(dirPt(st.base, n)) },
+  preview(p) { if (st.step === 'to') { rubber(st.base, p); ghost(q => ({ x: q.x + p.x - st.base.x, y: q.y + p.y - st.base.y }), {}) } } };
+T.copy = { ...T.move, name: 'Copy', prompt: () => st.step === 'base' ? 'Click the base point.' : 'Click where each copy goes (or type a distance / @dx,dy). Enter when done.',
+  click(p) { if (st.step === 'base') { st.base = p; st.step = 'to' } else { const dx = p.x - st.base.x, dy = p.y - st.base.y; xformSel(q => ({ x: q.x + dx, y: q.y + dy }), { copy: 1 }, 'Copied.') } },
+  value(n) { if (st.step !== 'to') return false; this.click(dirPt(st.base, n)) }, enter() { done(); return true } };
+T.rotate = { name: 'Rotate', sel: 1, first: 'base', anchor: () => st.base, prompt: () => st.step === 'base' ? 'Click the point to rotate about.' : 'Type the angle (degrees, + is anticlockwise) or click to set the direction. C = rotate a copy.',
+  apply(a) { xformSel(rotF(st.base, a), { ang: a, copy: st.copy }, 'Rotated ' + nf(-a * 180 / Math.PI, 1) + '°.'); done() },
+  click(p) { if (st.step === 'base') { st.base = p; st.step = 'ang' } else this.apply(Math.atan2(p.y - st.base.y, p.x - st.base.x)) },
+  value(n) { if (st.step !== 'ang') return false; this.apply(-n * Math.PI / 180) }, option(c) { if (c === 'C' && st.step === 'ang') { st.copy = 1; log('Will rotate a copy. Now give the angle.'); return true } },
+  preview(p) { if (st.step === 'ang') { rubber(st.base, p); const a = Math.atan2(p.y - st.base.y, p.x - st.base.x); ghost(rotF(st.base, a), { ang: a }) } } };
+T.mirror = { name: 'Mirror', sel: 1, first: 'p1', anchor: () => st.a, prompt: () => st.step === 'p1' ? 'Click the first point of the mirror line.' : st.step === 'p2' ? 'Click the second point of the mirror line.' : 'Erase the originals? Type Y or N (Enter = N).',
+  click(p) { if (st.step === 'p1') { st.a = p; st.step = 'p2' } else if (st.step === 'p2' && dist(st.a, p) > 1e-3) { st.b = p; st.step = 'del' } },
+  option(c) { if (st.step === 'del' && (c === 'Y' || c === 'N')) { this.finish(c === 'Y'); return true } }, enter() { if (st.step === 'del') { this.finish(false); return true } },
+  finish(del) { const keep = [...S]; xformSel(mirF(st.a, st.b), { flip: 1, copy: 1 }, 'Mirrored.'); if (del) { S = keep; eraseSel() } done() },
+  preview(p) { if (st.step === 'p2') { rubber(st.a, p); if (dist(st.a, p) > 1e-3) ghost(mirF(st.a, p), { flip: 1 }) } if (st.step === 'del') ghost(mirF(st.a, st.b), { flip: 1 }) } };
+T.scale = { name: 'Scale', sel: 1, first: 'base', anchor: () => st.step === 'r2' ? st.r1 : st.base, prompt: () => ({ base: 'Click the base point.', k: 'Type the scale factor (e.g. 2 or 0.5), or R to scale by reference.', r1: 'Reference: click the first point of a known length.', r2: 'Click the second point of that length.', nl: 'Type the new length for that reference.' })[st.step],
+  apply(k) { if (!(k > 0)) return toast('Scale must be more than 0'); xformSel(sclF(st.base, k), { k }, 'Scaled ×' + nf(k, 3) + '.'); done() },
+  click(p) { if (st.step === 'base') { st.base = p; st.step = 'k' } else if (st.step === 'k') this.apply(dist(st.base, p)); else if (st.step === 'r1') { st.r1 = p; st.step = 'r2' } else if (st.step === 'r2') { st.ref = dist(st.r1, p); st.step = 'nl' } },
+  value(n) { if (st.step === 'k') this.apply(n); else if (st.step === 'nl' && st.ref > 0) this.apply(n / st.ref); else return false },
+  option(c) { if (c === 'R' && st.step === 'k') { st.step = 'r1'; return true } },
+  preview(p) { if (st.step === 'k') { rubber(st.base, p); const k = dist(st.base, p); if (k > 0.01) ghost(sclF(st.base, k), { k }) } } };
+T.array = { name: 'Array', sel: 1, first: 'spec', wantsText: () => st.step === 'spec', prompt: () => 'Type rows,columns,row gap,column gap (e.g. 2,4,3,5) and Enter. Rows go up, columns go right.',
+  text(s) { const v = s.split(/[ ,]+/).map(Number); const [R, C, dr, dc] = v; if (!(R >= 1 && C >= 1 && R * C <= 400 && R * C > 1) || v.slice(0, 4).some(x => !isFinite(x))) return toast('Example: 2,4,3,5 = 2 rows, 4 columns, 3 m between rows, 5 m between columns');
+    edit(R * C - 1 + ' copies made.', () => { const src = [...S]; for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) { if (!i && !j) continue; for (const s of src) { const e = find(s); if (!e || s.k === 'open') continue; const n = dup(s, e); xf(n.k, find(n), q => ({ x: q.x + j * dc, y: q.y - i * dr }), false, 1, 0) } } }); done() } };
+T.erase = { name: 'Erase', sel: 1, first: 'go', begin() { eraseSel(); done() } };
+T.explode = { name: 'Explode', sel: 1, first: 'go', begin() { explodeSel(); done() } };
+T.offset = { name: 'Offset', anchor: () => null, start() { st.step = 'd' }, prompt: () => st.step === 'd' ? 'Type the offset distance in metres and Enter (Enter alone = ' + nf(dflt('off', 1)) + ').' : st.step === 'obj' ? 'Click the wall, line, polyline or circle to offset. Enter when done.' : 'Click the side to offset towards.',
+  value(n) { if (st.step === 'd' && n > 0) { P.defaults.off = n; st.step = 'obj' } else return false }, enter() { if (st.step === 'd') { st.step = 'obj'; return true } },
+  click(p) { if (st.step === 'd') st.step = 'obj'; if (st.step === 'obj') { const r = pick(p, ['wall', 'line', 'pline', 'hatch', 'circle', 'arc']); if (!r) return toast('Click a wall, line, polyline or circle'); st.r = r; S = [r]; st.step = 'side' } else { offsetMake(st.r, p, dflt('off', 1)); S = []; st.step = 'obj' } } };
+T.trim = { name: 'Trim', anchor: () => null, prompt: () => 'Click each piece you want cut away (it trims back to the nearest crossing line or wall). Enter when done.', click(p) { trimAt(p) } };
+T.extend = { name: 'Extend', anchor: () => null, prompt: () => 'Click near the end of a line or wall to stretch it to the next line or wall. Enter when done.', click(p) { extendAt(p) } };
+T.fillet = { name: 'Fillet', anchor: () => null, prompt: () => st.step === 'rad' ? 'Type the radius (0 = sharp corner).' : st.r1 ? 'Click the second line or wall.' : 'Click the first line or wall (radius ' + nf(dflt('fil', 0)) + ' m — type R to change).',
+  option(c) { if (c === 'R') { st.step = 'rad'; return true } }, value(n) { if (st.step === 'rad' && n >= 0) { P.defaults.fil = n; st.step = null } else return false },
+  click(p) { const r = pick(p, ['wall', 'line']); if (!r) return toast('Click a line or wall'); if (!st.r1) { st.r1 = r; st.p1 = p; S = [r] } else { fillet(st.r1, st.p1, r, p); st = {}; S = [] } } };
+T.match = { name: 'Match properties', anchor: () => null, prompt: () => st.src ? 'Click the items that should take on those properties. Enter when done.' : 'Click the drawing item to copy properties from.',
+  click(p) { const r = pick(p); const e = r?.k === 'd' && find(r); if (!e) return toast('Click a drawing item (line, text, hatch…)'); if (!st.src) { st.src = e; S = [r] } else { const s = st.src; edit('Properties matched.', () => { e.layer = s.layer; e.color = s.color; e.lt = s.lt; e.lw = s.lw; if (e.k === 'text' && s.k === 'text') e.h = s.h; if (e.k === 'hatch' && s.k === 'hatch') { e.pat = s.pat; e.sc = s.sc } }) } } };
+
+T.ellipse = { name: 'Ellipse', anchor: () => st.a ? null : st.c, prompt: () => !st.c ? 'Click the centre.' : !st.a ? 'Click the end of one axis (or type its half-length).' : 'Click or type the other half-axis length.',
+  minor(p) { const L = dist(st.c, st.a), ux = (st.a.x - st.c.x) / L, uy = (st.a.y - st.c.y) / L; return Math.abs(-(p.x - st.c.x) * uy + (p.y - st.c.y) * ux) },
+  click(p) { if (!st.c) st.c = p; else if (!st.a) { if (dist(st.c, p) > 1e-3) st.a = p } else this.value(this.minor(p)) },
+  value(n) { if (!st.c) return false; if (!st.a) { if (n > 0) st.a = dirPt(st.c, n); return } if (n > 0) { addItem({ k: 'ellipse', cx: r3(st.c.x), cy: r3(st.c.y), rx: r3(dist(st.c, st.a)), ry: r3(n), rot: Math.atan2(st.a.y - st.c.y, st.a.x - st.c.x) }, 'Ellipse added.'); st = {} } },
+  preview(p) { if (st.c && !st.a) rubber(st.c, p); if (st.a) drawItem({ k: 'ellipse', cx: st.c.x, cy: st.c.y, rx: dist(st.c, st.a), ry: Math.max(0.01, this.minor(p)), rot: Math.atan2(st.a.y - st.c.y, st.a.x - st.c.x), layer: P.curLayer }, '#38bdf8') } };
+T.spline = { ...T.pline, name: 'Spline', prompt: () => st.pts ? 'Click the next point the curve passes through. C closes, Enter finishes.' : 'Click the start of the curve.',
+  finish(closed) { if (st.pts?.length >= 2) addItem({ k: 'spline', pts: st.pts, closed: !!closed && st.pts.length > 2 }, 'Spline added.'); st = {} },
+  preview(p) { if (st.pts) { cx.strokeStyle = '#38bdf8'; cx.lineWidth = 1.5; path(splPts([...st.pts, [p.x, p.y]], false), true); cx.stroke() } } };
+T.block = { name: 'Block', sel: 1, first: 'name', anchor: () => null, wantsText: () => st.step === 'name',
+  prompt: () => st.step === 'name' ? 'Type a name for the block and press Enter.' : 'Click the base point (the point it will be placed by).',
+  text(v) { const n = v.trim().slice(0, 40); if (!n) return; if (!S.some(r => r.k === 'd')) { toast('Blocks are made from drawing items (lines, text, hatch…), not walls'); return done() } st.name = n; st.step = 'base' },
+  click(p) { if (st.step !== 'base') return; const items = S.filter(r => r.k === 'd').map(find).filter(Boolean), name = st.name, id = uid('D');
+    edit('Block "' + name + '" made from ' + items.length + ' items.', () => { P.blocks ||= {}; P.blocks[name] = { base: { x: r3(p.x), y: r3(p.y) }, items: items.map(e => { const n = JSON.parse(JSON.stringify(e)); delete n.id; delete n.lv; return n }) }; const ids = new Set(items.map(e => e.id)); P.draft = P.draft.filter(d => !ids.has(d.id)); P.draft.push({ id, lv: dlv(), layer: P.curLayer, k: 'insert', name, x: r3(p.x), y: r3(p.y), sc: 1, rot: 0 }); P.lastBlock = name });
+    S = [{ k: 'd', id }]; done() } };
+T.insert = { name: 'Insert', anchor: () => null,
+  start() { const names = Object.keys(P.blocks || {}); if (!names.length) { toast('No blocks yet — select drawing items and use Block (B) first'); setTimeout(() => setTool('select'), 0); return } st.name = P.blocks[P.lastBlock] ? P.lastBlock : names[0] },
+  option(c) { const n = Object.keys(P.blocks || {}).find(k => k.toUpperCase() === c); if (n) { st.name = n; return true } },
+  prompt: () => 'Click to place block "' + (st.name || '') + '" (type another block name to switch). Enter when done.',
+  click(p) { if (!P.blocks?.[st.name]) return; P.lastBlock = st.name; addItem({ k: 'insert', name: st.name, x: r3(p.x), y: r3(p.y), sc: 1, rot: 0 }, 'Block "' + st.name + '" placed.') },
+  preview(p) { if (P.blocks?.[st.name]) drawItem({ k: 'insert', name: st.name, x: p.x, y: p.y, sc: 1, rot: 0, lv: cur, layer: P.curLayer }, '#38bdf8') } };
+function setTool(t, keepSel) {
+  if (!T[t]) return; if (t !== 'select') lastTool = t;
+  tool = t; st = {}; hover = null; snapPt = null;
+  if (!T[t].sel && t !== 'select' && !keepSel) S = S.filter(() => false);
+  if (T[t].sel) { if (S.length) begin(); else st.step = 'pick' } else T[t].start?.(); stInit = JSON.stringify(st);
+  document.querySelectorAll('[data-t]').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t));
+  renderProps(); refresh();
+}
+function begin() { st.step = T[tool].first; T[tool].begin?.() }
+function refresh() { const t = T[tool], msg = st.step === 'pick' ? 'Select the objects to ' + t.name.toLowerCase() + ', then press Enter (or right-click).' : t.prompt(); $('#cmdL').textContent = (t.name === 'Command' ? 'Command' : t.name.toUpperCase()) + ':'; $('#hTip').textContent = msg; log(msg); drawPlan() }
+function click(p, ev) {
+  if (tool === 'select' || st.step === 'pick') {
+    const r = pick(p);
+    if (r) { if (ev?.shiftKey) S = S.filter(s => !(s.k === r.k && s.id === r.id)); else if (!isSel(r.k, r.id)) S.push(r) }
+    else if (tool === 'select') S = [];
+    return afterSelect();
+  }
+  T[tool].click?.(snapPt || p); refresh();
+}
+
+/* ---------------- pointer: tap acts, drag pans, pinch zooms ---------------- */
+const ptrs = new Map(); let pinch = null, downAt = null, moved = false, grip = null, gripStart = null, box = null;
+const selecting = () => tool === 'select' || st.step === 'pick';
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); moved = false; lastPtr = e.pointerType; downAt = [e.clientX, e.clientY, e.button, e.clientX, e.clientY];
+  if (ptrs.size === 2) { box = null; grip = null; const [a, b] = [...ptrs.values()]; pinch = { d: D(a[0] - b[0], a[1] - b[1]), s: cam.s, ox: cam.ox, oy: cam.oy, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; return }
+  const r = cv.getBoundingClientRect(), p = S2W(e.clientX - r.left, e.clientY - r.top);
+  if (selecting() && e.button === 0) { const g = gripHit(p); if (g) { grip = g; gripStart = JSON.stringify(P); return } if (e.pointerType === 'mouse' && !pick(p)) box = { a: p } }
+});
+cv.addEventListener('pointermove', e => {
+  const r = cv.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+  cursor = S2W(sx, sy); $('#hXY').textContent = nf(cursor.x) + ', ' + nf(-cursor.y);
+  if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()], k = D(a[0] - b[0], a[1] - b[1]) / pinch.d, ns = Math.max(0.02, Math.min(400, pinch.s * k)), mx = pinch.m[0] - r.left, my = pinch.m[1] - r.top;
+    cam.ox = mx - (mx - pinch.ox) * ns / pinch.s; cam.oy = my - (my - pinch.oy) * ns / pinch.s; cam.s = ns; moved = true; return drawPlan() }
+  if (downAt && ptrs.size === 1) { const dd = D(e.clientX - downAt[0], e.clientY - downAt[1]);
+    if (grip) { if (dd > 3) moved = true; if (moved) { const p = snap(cursor, grip.anchor); snapPt = p; grip.set(p); drawPlan() } return }
+    if (box) { if (dd > 4) moved = true; box.b = cursor; drawPlan(); return }
+    const pan = downAt[2] !== 0 || e.pointerType === 'touch' || selecting();
+    if ((dd > 6 || moved) && pan) { moved = true; cam.ox += e.clientX - downAt[3]; cam.oy += e.clientY - downAt[4]; downAt[3] = e.clientX; downAt[4] = e.clientY; drawPlan(); return } }
+  const anchor = T[tool].anchor?.();
+  snapPt = selecting() || NOSNAP.includes(tool) ? null : snap(cursor, anchor);
+  hover = selecting() || ['trim', 'extend', 'fillet', 'offset', 'match'].includes(tool) ? pick(cursor) : (tool === 'door' || tool === 'window') ? openingFit(cursor) : null; drawPlan();
+});
+const up = e => { if (!ptrs.has(e.pointerId)) return; ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (ptrs.size) return;
+  if (grip) { grip = null; snapPt = null; if (moved) { undoS.push(gripStart); redoS = []; changed(); log('Stretched.') } downAt = null; return }
+  if (box) { const b = box; box = null; if (moved && b.b) boxSelect(b.a, b.b); else if (!moved) click(b.a, e); downAt = null; drawPlan(); return }
+  if (!moved && downAt) { const r = cv.getBoundingClientRect(), p = S2W(e.clientX - r.left, e.clientY - r.top); cursor = p;
+    snapPt = !selecting() && !NOSNAP.includes(tool) ? snap(p, T[tool].anchor?.()) : null;
+    if (downAt[2] === 0) click(p, e); else if (downAt[2] === 2) command('') }
+  downAt = null };
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); pinch = null; downAt = null; grip = null; box = null });
+cv.addEventListener('dblclick', () => { if (['wall', 'line', 'pline'].includes(tool)) command('') });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, ns = Math.max(0.02, Math.min(400, cam.s * Math.exp(-e.deltaY * 0.0015)));
+  cam.ox = mx - (mx - cam.ox) * ns / cam.s; cam.oy = my - (my - cam.oy) * ns / cam.s; cam.s = ns; drawPlan() }, { passive: false });
+
+/* ---------------- command line & keys ---------------- */
+const ALIAS = { V: 'select', SEL: 'select', W: 'wall', WALL: 'wall', RM: 'rect', ROOM: 'rect', DR: 'door', DOOR: 'door', WN: 'window', WIN: 'window', COL: 'column', DI: 'measure', DIST: 'measure',
+  EL: 'ellipse', ELLIPSE: 'ellipse', SPL: 'spline', SPLINE: 'spline', B: 'block', BLOCK: 'block', I: 'insert', INSERT: 'insert',
+  L: 'line', LINE: 'line', PL: 'pline', PLINE: 'pline', REC: 'prect', RECTANG: 'prect', C: 'circle', CIRCLE: 'circle', A: 'arc', ARC: 'arc', POL: 'polygon', POLYGON: 'polygon', H: 'hatch', BH: 'hatch', HATCH: 'hatch',
+  T: 'text', DT: 'text', MT: 'text', TEXT: 'text', MTEXT: 'text', DIM: 'dim', DAL: 'dim', DIMALIGNED: 'dim', DLI: 'dimli', DIMLINEAR: 'dimli',
+  M: 'move', MOVE: 'move', CO: 'copy', CP: 'copy', COPY: 'copy', RO: 'rotate', ROTATE: 'rotate', MI: 'mirror', MIRROR: 'mirror', SC: 'scale', SCALE: 'scale', O: 'offset', OFFSET: 'offset',
+  TR: 'trim', TRIM: 'trim', EX: 'extend', EXTEND: 'extend', F: 'fillet', FILLET: 'fillet', AR: 'array', ARRAY: 'array', E: 'erase', ERASE: 'erase', X: 'explode', EXPLODE: 'explode', MA: 'match', MATCHPROP: 'match' };
+const NUM = '(-?\\d+(?:\\.\\d+)?)';
+function command(raw) {
+  const t = T[tool], c = raw.trim(), U = c.toUpperCase();
+  if (!c) {
+    if (t.wantsText?.()) { st = {}; return refresh() }
+    if (st.step === 'pick') { if (S.length) { begin(); return refresh() } return setTool('select', true) }
+    if (tool === 'select') { if (lastTool) setTool(lastTool, true); return }
+    if (t.enter?.()) return refresh();
+    return setTool('select', true);
+  }
+  if (t.wantsText?.()) { t.text(c); return refresh() }
+  if (st.step !== 'pick' && t.option?.(U)) return refresh();
+  const base = t.anchor?.(); let m;
+  const go = p => { t.click(p); fitIfOff(p); refresh() };
+  if (base && (m = U.match(new RegExp('^@?' + NUM + '\\s*<\\s*' + NUM + '$')))) { const L = +m[1], a = +m[2] * Math.PI / 180; return go({ x: base.x + Math.cos(a) * L, y: base.y - Math.sin(a) * L }) }
+  if ((m = U.match(new RegExp('^([@#]?)\\s*' + NUM + '\\s*,\\s*' + NUM + '$'))) && t.click && st.step !== 'pick') {
+    const dx = +m[2], dy = +m[3];
+    if (m[1] === '#' || !base) return go({ x: dx, y: -dy });
+    return go(t.rel && !m[1] ? { x: base.x + dx, y: base.y + dy } : { x: base.x + dx, y: base.y - dy });
+  }
+  if ((m = U.match(new RegExp('^' + NUM + '$'))) && st.step !== 'pick') { const n = +m[1]; if (t.value && t.value(n) !== false) return refresh(); if (base && t.click) return go(dirPt(base, n)) }
+  if (ALIAS[U]) return setTool(ALIAS[U], true);
+  if (U === 'U' || U === 'UNDO') return undo(); if (U === 'REDO') return redo(); if (U === 'Z' || U === 'ZOOM' || U === 'ZE') return fitPlan();
+  if (['PLOT', 'PRINT', 'DXFOUT', 'DXFIN', 'EXPORT', 'IMPORT', 'SAVEAS'].includes(U)) return openOutput();
+  if (U === 'LA' || U === 'LAYER') return $('#layers')?.scrollIntoView({ behavior: 'smooth' });
+  toast('Not understood: ' + raw + '. Try L, PL, TR, CO — or a length, @dx,dy, @length<angle');
+}
+function fitIfOff(p) { const r = cv.getBoundingClientRect(), [sx, sy] = W2S(p.x, p.y); if (sx < 20 || sy < 20 || sx > r.width - 20 || sy > r.height - 20) { cam.ox += r.width / 2 - sx; cam.oy += r.height / 2 - sy; drawPlan() } }
+$('#cmd').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || (e.key === ' ' && !T[tool].wantsText?.())) { e.preventDefault(); e.stopPropagation(); const v = e.target.value; e.target.value = ''; if (!T[tool].wantsText?.()) e.target.blur(); command(v) }
+  else if (e.key === 'Escape') { e.stopPropagation(); e.target.value = ''; e.target.blur(); cancel() }
+});
+let stInit = '{}';
+function cancel() { if (tool !== 'select' && JSON.stringify(st) !== stInit && !T[tool].sel) { st = {}; T[tool].start?.(); stInit = JSON.stringify(st); refresh() } else { setTool('select'); S = []; renderProps(); renderSide(); refresh(); rebuild3D() } }
+function copyClip() { if (!S.length) return; clip = { base: { ...cursor }, items: S.map(s => ({ k: s.k, e: JSON.parse(JSON.stringify(find(s))), ops: s.k === 'wall' ? openingsOf(P, s.id).map(o => ({ ...o })) : [] })).filter(i => i.e && i.k !== 'open') }; toast(clip.items.length + ' copied — press Ctrl+V to paste at the cursor') }
+function pasteClip() { if (!clip) return; const dx = cursor.x - clip.base.x, dy = cursor.y - clip.base.y, f = q => ({ x: q.x + dx, y: q.y + dy }); const out = [];
+  edit(clip.items.length + ' pasted.', () => { for (const i of clip.items) { const e = JSON.parse(JSON.stringify(i.e)); e.lv = i.k === 'd' ? dlv() : cur; if (i.k === 'wall') { e.id = uid('W'); P.walls.push(e); for (const o of i.ops) P.openings.push({ ...o, id: uid('O'), wall: e.id }) } else if (i.k === 'col') { e.id = uid('C'); P.columns.push(e) } else { e.id = uid('D'); P.draft.push(e) } xf(i.k, e, f, false, 1, 0); out.push({ k: i.k, id: e.id }) } }); S = out; changed() }
+addEventListener('keydown', e => {
+  const tag = document.activeElement?.tagName; if ($('#modal').classList.contains('on')) { if (e.key === 'Escape') closeModal(); return }
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z') { e.preventDefault(); return e.shiftKey ? redo() : undo() }
+  if (mod && k === 'y') { e.preventDefault(); return redo() }
+  const fk = { F3: 'osnap', F8: 'ortho', F9: 'snap', F10: 'polar' }[e.key]; if (fk) { e.preventDefault(); return $(`[data-f=${fk}]`).click() }
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (mod && k === 'c') { e.preventDefault(); return copyClip() }
+  if (mod && k === 'v') { e.preventDefault(); return pasteClip() }
+  if (mod && k === 'a') { e.preventDefault(); S = allOnLevel(); return afterSelect() }
+  if (e.key === 'Escape') return cancel();
+  if ((e.key === 'Delete' || e.key === 'Backspace') && S.length && (tool === 'select' || st.step === 'pick')) { e.preventDefault(); return eraseSel() }
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); return command('') }
+  if (!mod && !e.altKey && e.key.length === 1) $('#cmd').focus();
+});
+
+/* ---------------- side & properties panels ---------------- */
+function renderSide() {
+  const lvs = [...P.levels].sort((a, b) => b.elev - a.elev), q = quantities(P), nd = P.draft.filter(d => d.lv === dlv()).length;
+  $('#side').innerHTML = `<h3>Storeys</h3>${lvs.map(l => `<div class="lv" data-lv="${esc(l.id)}" aria-current="${l.id === cur && !F.found}"><b>${esc(l.name)}</b><span class="mono">+${nf(l.elev)}</span></div>`).join('')}
+  <div class="lv" data-fnd aria-current="${F.found}"><b>Foundations</b><span class="mono">${nf(foundSet(P).gl - foundSet(P).depth)}</span></div>
+  <button class="b" id="addLv" style="width:100%">+ Add storey above</button>
+  <h3 id="layers">Layers</h3><div class="lys">${P.layers.map(l => `<div class="ly" data-ly="${esc(l.id)}" aria-current="${l.id === P.curLayer}"><input type="color" value="${esc(l.color)}" data-lyc aria-label="Layer colour"><input class="lyn" value="${esc(l.name)}" data-lyn aria-label="Layer name"><button class="ib ${l.on !== false ? 'on' : ''}" data-lyon title="Show or hide">${l.on !== false ? 'ON' : 'OFF'}</button><button class="ib ${l.lock ? 'lk' : ''}" data-lylk title="Lock or unlock">${l.lock ? 'LOCK' : 'OPEN'}</button></div>`).join('')}</div>
+  <button class="b" id="addLy" style="width:100%">+ New layer</button><p class="note" style="margin:4px 0 0">Tap a layer's row to draw on it. Walls, doors and windows are always shown.</p>
+  ${Object.keys(P.blocks || {}).length ? `<h3>Blocks</h3><div class="tree">${Object.keys(P.blocks).map(n => `<div data-blk="${esc(n)}"><span>${esc(n)}</span><span class="mono">Place</span></div>`).join('')}</div>` : ''}
+  <h3>On this storey</h3><div class="tree">${P.walls.filter(w => w.lv === cur).map((w, i) => `<div data-s="wall:${esc(w.id)}" class="${isSel('wall', w.id) ? 'sel' : ''}"><span>Wall ${i + 1}</span><span class="mono">${nf(wallLen(w))} m</span></div>`).join('')}
+  ${P.openings.filter(o => P.walls.find(w => w.id === o.wall)?.lv === cur).map((o, i) => `<div data-s="open:${esc(o.id)}" class="${isSel('open', o.id) ? 'sel' : ''}"><span>${o.kind === 'door' ? 'Door' : 'Window'} ${i + 1}</span><span class="mono">${Math.round(o.w * 1000)}</span></div>`).join('')}
+  ${P.columns.filter(c => c.lv === cur).map((c, i) => `<div data-s="col:${esc(c.id)}" class="${isSel('col', c.id) ? 'sel' : ''}"><span>Column ${i + 1}</span><span class="mono">${Math.round(c.s * 1000)}</span></div>`).join('')}
+  ${nd ? `<div data-alld><span>Drawing items</span><span class="mono">${nd}</span></div>` : ''}</div>
+  <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b><span>Floor slab area</span><b>${nf(q.slabArea)} m²</b></div>`;
+  $('#hLv').textContent = (F.found ? 'Foundations' : level(P, cur).name) + ' · ' + (P.layers.find(l => l.id === P.curLayer)?.name || '0');
+  $('[data-fnd]').onclick = () => { F.found = true; cur = [...P.levels].sort((a, b) => a.elev - b.elev)[0].id; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() };
+  document.querySelectorAll('[data-lv]').forEach(d => d.onclick = () => { F.found = false; cur = d.dataset.lv; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() });
+  $('#addLv').onclick = () => { const top = [...P.levels].sort((a, b) => b.elev - a.elev)[0], id = uid('L');
+    edit('Storey added.', () => P.levels.push({ id, name: P.levels.length === 1 ? 'First floor' : 'Floor ' + (P.levels.length + 1), elev: r3(top.elev + top.height + (P.settings.slabT || 0.15)), height: top.height })); cur = id; renderSide(); renderProps(); drawPlan() };
+  document.querySelectorAll('[data-s]').forEach(d => d.onclick = () => { const [k, id] = d.dataset.s.split(':'); setTool('select'); S = [{ k, id }]; afterSelect() });
+  document.querySelectorAll('[data-blk]').forEach(d => d.onclick = () => { P.lastBlock = d.dataset.blk; setTool('insert') });
+  const alld = $('[data-alld]'); if (alld) alld.onclick = () => { setTool('select'); S = P.draft.filter(editable).map(d => ({ k: 'd', id: d.id })); afterSelect() };
+  document.querySelectorAll('[data-ly]').forEach(row => { const l = P.layers.find(x => x.id === row.dataset.ly);
+    row.onclick = e => { if (e.target.closest('input,button')) return; P.curLayer = l.id; changed() };
+    row.querySelector('[data-lyc]').onchange = e => edit('Layer colour changed.', () => l.color = e.target.value);
+    row.querySelector('[data-lyn]').onchange = e => edit('Layer renamed.', () => l.name = e.target.value.trim() || l.name);
+    row.querySelector('[data-lyon]').onclick = () => { if (l.id === P.curLayer && l.on !== false) return toast('That is the current layer — pick another layer first'); edit(null, () => l.on = l.on === false) };
+    row.querySelector('[data-lylk]').onclick = () => edit(null, () => l.lock = !l.lock); });
+  $('#addLy').onclick = () => { const id = uid('Y'); edit('Layer added.', () => { P.layers.push({ id, name: 'Layer ' + P.layers.length, color: ['#f87171', '#60a5fa', '#e879f9', '#22d3ee', '#4ade80', '#facc15'][P.layers.length % 6], on: true, lock: false }); P.curLayer = id }) };
+}
+function field(lbl, key, val, opt = {}) { return `<label class="f">${esc(lbl)}${opt.sel ? `<select data-k="${key}">${opt.sel.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : `<input data-k="${key}" value="${esc(val)}" inputmode="${opt.text ? 'text' : 'decimal'}" ${opt.ph ? `placeholder="${esc(opt.ph)}"` : ''}>`}</label>` }
+const HELP = `<details><summary>How to draw</summary><p class="note">Pick a tool from the bar above the plan or the rail on the left, or just start typing a command and press Enter or Space. Click points on the plan, or type them: a length (in the direction of the cursor), @dx,dy, @length&lt;angle, or #x,y for an exact position. Enter or right-click finishes; Enter on an empty line repeats the last command; Esc cancels. Modify tools work on what is selected — select first, or start the tool and pick objects, then press Enter. Drag left-to-right for a window selection (only objects fully inside), right-to-left for a crossing selection (anything it touches). Drag a blue grip to stretch. Closed shapes (rectangles, closed polylines, polygons, circles, ellipses) can be filled with a material — concrete, timber, steel, earth and more — from their properties. Click Foundations under the storeys to see the footings worked out from the ground floor walls and columns, change their sizes, and get excavation and concrete quantities. Ctrl+C / Ctrl+V copy and paste at the cursor, Ctrl+A selects everything on the storey. F3 object snaps, F8 ortho, F9 grid snap, F10 polar (15° steps). Move around: drag with the wheel button, right button or two fingers; scroll or pinch to zoom.</p></details>
+<details><summary>Command list</summary><p class="note mono" style="line-height:1.7">L line · PL polyline · REC rectangle · C circle · A arc · POL polygon · EL ellipse · SPL spline · H hatch · T text · DLI linear dim · DAL aligned dim<br>M move · CO copy · RO rotate · MI mirror · SC scale · O offset · TR trim · EX extend · F fillet · AR array · X explode · E erase · MA match properties<br>B make block · I insert block · PLOT print to PDF / DXF export &amp; import<br>W wall · RM room · DR door · WN window · COL column · DI distance · LA layers · Z zoom all · U undo</p></details>`;
+function draftProps(e) {
+  const lyrs = P.layers.map(l => [l.id, l.name]), base = field('Layer', 'layer', e.layer || '0', { sel: lyrs }) + `<div class="g2">${field('Colour', 'color', e.color || '', { sel: COLORS })}${e.k === 'text' || e.k === 'hatch' || e.k === 'dim' ? '' : field('Linetype', 'lt', e.lt || 'cont', { sel: Object.entries(LTYPES).map(([k, v]) => [k, v[0]]) })}</div>`
+    + (e.k === 'text' || e.k === 'hatch' ? '' : field('Lineweight (mm)', 'lw', e.lw || 0.25, { sel: LWS.map(v => [v, v.toFixed(2)]) }));
+  let h = `<h3>${KIND[e.k]}</h3>`;
+  if (e.k === 'line') { const L = D(e.x2 - e.x1, e.y2 - e.y1); h += `<div class="qty"><span>Length</span><b>${nf(L, 3)} m</b><span>Angle</span><b>${nf(nang(Math.atan2(e.y1 - e.y2, e.x2 - e.x1)) * 180 / Math.PI, 1)}°</b></div><p></p>` + field('Length (m)', 'len', nf(L, 3).replace(/,/g, '')) }
+  if (e.k === 'pline') { const segs = segsOf('d', e), L = segs.reduce((s, g) => s + dist(g.a, g.b), 0); h += `<div class="qty"><span>Length</span><b>${nf(L, 3)} m</b>${e.closed ? `<span>Area</span><b>${nf(polyArea(e.pts))} m²</b>` : ''}<span>Corners</span><b>${e.pts.length}</b></div><p></p>` + field('Closed', 'closed', e.closed ? '1' : '0', { sel: [['1', 'Yes'], ['0', 'No']] }) }
+  if (e.k === 'circle') h += field('Radius (m)', 'r', e.r) + `<div class="qty"><span>Diameter</span><b>${nf(e.r * 2, 3)} m</b><span>Area</span><b>${nf(Math.PI * e.r * e.r)} m²</b><span>Circumference</span><b>${nf(PI2 * e.r)} m</b></div><p></p>`;
+  if (e.k === 'arc') h += field('Radius (m)', 'r', e.r) + `<div class="qty"><span>Arc length</span><b>${nf(e.r * nang(e.a1 - e.a0), 3)} m</b><span>Angle</span><b>${nf(nang(e.a1 - e.a0) * 180 / Math.PI, 1)}°</b></div><p></p>`;
+  if (e.k === 'text') h += field('Text', 's', e.s, { text: 1 }) + `<div class="g2">${field('Height (m)', 'h', e.h)}${field('Rotation (°)', 'rotd', nf(-(e.rot || 0) * 180 / Math.PI, 1).replace(/,/g, ''))}</div>`;
+  if (e.k === 'dim') h += `<div class="qty"><span>Measures</span><b>${dimText(dimG(e))} mm</b></div><p></p>` + field('Text height (m)', 'h', e.h) + field('Type', 'mode', e.mode, { sel: [['al', 'Aligned'], ['li', 'Linear (horizontal / vertical)']] });
+  if (e.k === 'ellipse') h += `<div class="g2">${field('Half-length A (m)', 'rx', e.rx)}${field('Half-length B (m)', 'ry', e.ry)}</div>` + field('Rotation (°)', 'rotd', nf(-(e.rot || 0) * 180 / Math.PI, 1).replace(/,/g, '')) + `<div class="qty"><span>Area</span><b>${nf(Math.PI * e.rx * e.ry)} m²</b></div><p></p>`;
+  if (e.k === 'spline') h += field('Closed', 'closed', e.closed ? '1' : '0', { sel: [['1', 'Yes'], ['0', 'No']] }) + `<div class="qty"><span>Points</span><b>${e.pts.length}</b></div><p></p>`;
+  if (e.k === 'insert') h += field('Block', 'bname', e.name, { sel: Object.keys(P.blocks || {}).map(n => [n, n]) }) + `<div class="g2">${field('Scale', 'sc', e.sc || 1)}${field('Rotation (°)', 'rotd', nf(-(e.rot || 0) * 180 / Math.PI, 1).replace(/,/g, ''))}</div><button class="b" id="bExp" style="width:100%;margin-bottom:8px">Explode into separate items</button>`;
+  if (e.k === 'hatch') h += `<div class="qty"><span>Area</span><b>${nf(polyArea(e.pts))} m²</b></div><p></p><div class="g2">${field('Pattern', 'pat', e.pat, { sel: Object.entries(HATCHES) })}${field('Scale', 'sc', e.sc || 1)}</div>`;
+  if (['pline', 'circle', 'ellipse', 'spline'].includes(e.k)) h += `<h3>Fill</h3><div class="g2">${field('Material', 'fill', e.fill || '', { sel: [['', 'None'], ...Object.entries(HATCHES)] })}${field('Pattern scale', 'fsc', e.fsc || 1)}</div>${e.fill ? field('Fill colour', 'fc', e.fc || '', { sel: [['', 'Automatic'], ...COLORS.slice(1), ['#94a3b8', 'Grey']] }) + `<div class="qty"><span>Filled area</span><b>${nf(polyArea(fillPts(e)))} m²</b></div><p></p>` : ''}`;
+  return h + base + '<button class="b" id="del" style="width:100%">Erase</button>';
+}
+function foundProps() {
+  const FD = foundations(P), f = FD.s, q = FD.q, m3 = v => nf(v) + ' m³', types = {};
+  for (const t of FD.strips) (types[t.mark] ||= { d: 'Strip ' + Math.round(t.fw * 1000) + ' × ' + Math.round(t.fd * 1000), n: 0, unit: 'm' }).n += t.girth;
+  for (const p of FD.pads) (types[p.mark] ||= { d: 'Pad ' + Math.round(p.pw * 1000) + ' sq × ' + Math.round(p.pd * 1000), n: 0, unit: 'no.' }).n += 1;
+  return `<h3>Foundation sizes</h3><p class="note" style="margin-top:0">Set out from the ground floor walls and columns. These are typical starting sizes, not an engineer's design: put in the sizes from the structural drawings. Click a wall or column to give it its own size.</p>
+  <div class="g2">${field('Strip width (m)', 'f_fw', f.fw)}${field('Strip thickness (m)', 'f_fd', f.fd)}</div>
+  <div class="g2">${field('Pad size (m)', 'f_pw', f.pw)}${field('Pad thickness (m)', 'f_pd', f.pd)}</div>
+  <div class="g2">${field('Ground below floor (m)', 'f_gl', -f.gl)}${field('Footing depth below ground (m)', 'f_depth', f.depth)}</div>
+  <div class="g2">${field('Blinding (m)', 'f_blind', f.blind)}${field('100 mm partitions', 'f_part', f.part ? '1' : '0', { sel: [['0', 'No footing'], ['1', 'Strip footing']] })}</div>
+  ${field('Show in 3D and IFC', 'f_on', f.on !== false ? '1' : '0', { sel: [['1', 'Yes'], ['0', 'No']] })}
+  <h3>Foundation schedule</h3><div class="qty">${Object.entries(types).map(([k, t]) => `<span>${k} · ${t.d}</span><b>${t.unit === 'm' ? nf(t.n) + ' m' : t.n + ' no.'}</b>`).join('') || '<span>No ground floor walls or columns yet</span><b></b>'}</div>
+  <h3>Foundation quantities</h3><div class="qty"><span>Excavation</span><b>${m3(q.exc)}</b><span>Blinding (${Math.round(f.blind * 1000)} mm)</span><b>${m3(q.blind)}</b><span>Strip footing concrete</span><b>${m3(q.stripConc)}</b><span>Pad footing concrete</span><b>${m3(q.padConc)}</b><span>Column stubs to slab</span><b>${m3(q.stubVol)}</b><span>Foundation walls (to slab)</span><b>${nf(q.fwallArea)} m²</b><span>Backfill</span><b>${m3(q.backfill)}</b></div>
+  <p class="note">Strip quantities use the wall centre-line girth (${nf(q.girth)} m). Bottom of footings ${nf(f.gl - f.depth)} m from ground floor level.</p>${HELP}`;
+}
+function footProps(w) { const f = foundSet(P), on = hasFooting(P, w), L = wallLen(w), fw = w.fw ?? f.fw, fd = w.fd ?? f.fd;
+  return `<h3>Footing under this wall</h3>${field('Footing', 'foot', w.foot === true ? '1' : w.foot === false ? '0' : 'a', { sel: [['a', 'Automatic (' + (on ? 'strip footing' : 'none') + ')'], ['1', 'Strip footing'], ['0', 'No footing']] })}
+  ${on ? `<div class="g2">${field('Width (m)', 'wfw', w.fw ?? '', { ph: nf(f.fw) })}${field('Thickness (m)', 'wfd', w.fd ?? '', { ph: nf(f.fd) })}</div><div class="qty"><span>Concrete</span><b>${nf(L * fw * fd)} m³</b><span>Excavation</span><b>${nf(L * fw * (f.depth + f.blind))} m³</b></div><p></p>` : ''}` }
+function padProps(c) { const f = foundSet(P), pw = c.pw ?? f.pw, pd = c.pd ?? f.pd;
+  return `<h3>Pad footing</h3><div class="g2">${field('Size (m)', 'cpw', c.pw ?? '', { ph: nf(f.pw) })}${field('Thickness (m)', 'cpd', c.pd ?? '', { ph: nf(f.pd) })}</div><div class="qty"><span>Concrete</span><b>${nf(pw * pw * pd)} m³</b><span>Excavation</span><b>${nf(pw * pw * (f.depth + f.blind))} m³</b></div><p></p>` }
+function matAreas() { const a = {}; for (const d of P.draft) if (visible(d)) { const pat = d.k === 'hatch' ? d.pat : FILLABLE(d) && d.fill ? d.fill : null; if (pat) a[pat] = (a[pat] || 0) + polyArea(d.k === 'hatch' ? d.pts : fillPts(d)) }
+  return Object.keys(a).length ? `<h3>Filled areas</h3><div class="qty">${Object.entries(a).map(([k, v]) => `<span>${esc(HATCHES[k] || k)}</span><b>${nf(v)} m²</b>`).join('')}</div>` : '' }
+function renderProps() {
+  const s = one(), el = find(s), lv = level(P, cur); let h = '';
+  if (S.length > 1) {
+    const kinds = {}; for (const r of S) { const n = kindName(r); kinds[n] = (kinds[n] || 0) + 1 }
+    h = `<h3>${S.length} selected</h3><div class="qty">${Object.entries(kinds).map(([k, n]) => `<span>${esc(k)}</span><b>${n}</b>`).join('')}</div><p></p>`
+      + (S.some(r => r.k === 'd') ? field('Layer (drawing items)', 'mlayer', '', { sel: [['', '— keep —'], ...P.layers.map(l => [l.id, l.name])] }) + field('Colour (drawing items)', 'mcolor', '-', { sel: [['-', '— keep —'], ...COLORS] }) + field('Fill (closed shapes)', 'mfill', '-', { sel: [['-', '— keep —'], ['', 'None'], ...Object.entries(HATCHES)] }) : '')
+      + `<p class="note">Use Move, Copy, Rotate, Mirror, Scale or Array on the bar above to change them together.</p><button class="b" id="del" style="width:100%">Erase all ${S.length}</button>`;
+  } else if (!el && F.found) h = foundProps();
+  else if (!el) {
+    h = `<h3>Drawing settings</h3>${field('New walls', 'curType', P.curType || 'b150', { sel: Object.entries(WALL_TYPES).map(([k, v]) => [k, v.name]) })}
+    <div class="g2">${field('Door width (m)', 'dW', P.defaults?.door?.w ?? 0.9)}${field('Door height', 'dH', P.defaults?.door?.h ?? 2.1)}</div>
+    <div class="g2">${field('Window width', 'nW', P.defaults?.window?.w ?? 1.5)}${field('Window height', 'nH', P.defaults?.window?.h ?? 1.2)}</div>
+    <div class="g2">${field('Window sill', 'nS', P.defaults?.window?.sill ?? 0.9)}${field('Column size', 'cS', dflt('col', 0.3))}</div>
+    <div class="g2">${field('Text height (m)', 'tH', dflt('textH', 0.25))}${field('Dim text (m)', 'dmH', dflt('dimH', 0.2))}</div>${field('Hatch pattern', 'hP', dflt('hatch', 'ansi31'), { sel: Object.entries(HATCHES) })}
+    <h3>This storey</h3>${field('Name', 'lvName', lv.name, { text: true })}<div class="g2">${field('Floor level (m)', 'lvElev', lv.elev)}${field('Wall height (m)', 'lvH', lv.height)}</div>
+    ${P.levels.length > 1 ? `<button class="b" id="copyDown" style="width:100%;margin-bottom:6px">Copy walls from storey below</button><button class="b" id="delLv" style="width:100%">Delete this storey</button>` : `<button class="b" id="copyUp" style="width:100%">Add storey with these walls</button>`}
+    ${matAreas()}<h3>Slabs</h3>${field('Slab thickness (m)', 'slabT', P.settings.slabT ?? 0.15)}${field('Roof', 'roofSlab', P.settings.roofSlab === false ? 'no' : 'yes', { sel: [['yes', 'Flat concrete roof slab'], ['no', 'No roof (open top)']] })}${HELP}`;
+  } else if (s.k === 'wall') {
+    const L = wallLen(el), hh = wallH(P, el), oa = openingsOf(P, el.id).reduce((s, o) => s + o.w * o.h, 0);
+    h = (F.found ? footProps(el) : '') + `<h3>Wall</h3>${field('Type', 'type', el.type, { sel: Object.entries(WALL_TYPES).map(([k, v]) => [k, v.name]) })}
+    <div class="g2">${field('Length (m)', 'len', nf(L, 3).replace(/,/g, ''))}${field('Thickness (mm)', 'tmm', Math.round(el.t * 1000))}</div>
+    ${field('Height (m) — blank uses storey height', 'h', el.h ?? '', { ph: nf(lv.height) })}
+    <div class="qty"><span>Gross area</span><b>${nf(L * hh)} m²</b><span>Openings</span><b>${nf(oa)} m²</b><span>Net area</span><b>${nf(L * hh - oa)} m²</b><span>Volume</span><b>${nf((L * hh - oa) * el.t)} m³</b></div>
+    <p></p><button class="b" id="del" style="width:100%">Delete wall</button>`;
+  } else if (s.k === 'open') {
+    const w = P.walls.find(x => x.id === el.wall);
+    h = `<h3>${el.kind === 'door' ? 'Door' : 'Window'}</h3>${field('Kind', 'kind', el.kind, { sel: [['door', 'Door'], ['window', 'Window']] })}
+    <div class="g2">${field('Width (m)', 'w', el.w)}${field('Height (m)', 'h', el.h)}</div><div class="g2">${field('Sill (m)', 'sill', el.sill)}${field('Centre from wall start', 'off', nf(el.off, 3).replace(/,/g, ''))}</div>
+    <p class="note">Wall is ${nf(wallLen(w))} m long.</p><button class="b" id="del" style="width:100%">Delete</button>`;
+  } else if (s.k === 'col') {
+    h = (F.found ? padProps(el) : '') + `<h3>Column</h3>${field('Size (m)', 's', el.s)}<div class="g2">${field('X (m)', 'x', el.x)}${field('Y (m)', 'y', r3(-el.y))}</div><button class="b" id="del" style="width:100%">Delete column</button>`;
+  } else h = draftProps(el);
+  $('#props').innerHTML = h;
+  $('#props').querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => setProp(inp.dataset.k, inp.value));
+  if ($('#del')) $('#del').onclick = eraseSel;
+  if ($('#bExp')) $('#bExp').onclick = explodeSel;
+  if ($('#copyDown')) $('#copyDown').onclick = () => copyStorey();
+  if ($('#copyUp')) $('#copyUp').onclick = () => { $('#addLv').click(); copyStorey() };
+  if ($('#delLv')) $('#delLv').onclick = () => { if (P.levels.length < 2) return; const id = cur; edit('Storey deleted.', () => { const ws = P.walls.filter(w => w.lv === id).map(w => w.id); P.levels = P.levels.filter(l => l.id !== id); P.walls = P.walls.filter(w => w.lv !== id); P.openings = P.openings.filter(o => !ws.includes(o.wall)); P.columns = P.columns.filter(c => c.lv !== id); P.draft = P.draft.filter(d => d.lv !== id) }); cur = P.levels[0].id; changed() };
+}
+function copyStorey() { const lvs = [...P.levels].sort((a, b) => a.elev - b.elev), i = lvs.findIndex(l => l.id === cur); if (i < 1) return toast('No storey below to copy');
+  const src = lvs[i - 1].id; edit('Walls copied from ' + lvs[i - 1].name + '.', () => { const map = {}; for (const w of P.walls.filter(w => w.lv === src)) { const id = uid('W'); map[w.id] = id; P.walls.push({ ...w, id, lv: cur }) }
+    for (const o of P.openings.filter(o => map[o.wall])) P.openings.push({ ...o, id: uid('O'), wall: map[o.wall], ...(o.kind === 'door' && o.sill === 0 ? { kind: 'window', sill: 0.9, h: 1.2 } : {}) });
+    for (const c of P.columns.filter(c => c.lv === src)) P.columns.push({ ...c, id: uid('C'), lv: cur }) }) }
+function setProp(k, v) {
+  const num = parseFloat(String(v).replace(/[^0-9.\-]/g, '')), s = one(), el = find(s), lv = level(P, cur);
+  const ok = (x, lo, hi) => isFinite(x) && x >= lo && x <= hi;
+  if (S.length > 1) { if (k === 'mlayer' && v) return edit('Layer changed.', () => { for (const r of S) if (r.k === 'd') find(r).layer = v }); if (k === 'mfill' && v !== '-') return edit('Fill changed.', () => { for (const r of S) { const d = find(r); if (d && r.k === 'd' && (FILLABLE(d) || d.k === 'pline')) { if (v) { d.fill = v; if (d.k === 'pline') d.closed = true } else delete d.fill } } }); if (k === 'mcolor' && v !== '-') return edit('Colour changed.', () => { for (const r of S) if (r.k === 'd') find(r).color = v || undefined }); return }
+  if (k.startsWith('f_')) { const key = k.slice(2), f = (P.found ||= {});
+    if (key === 'part') return edit(null, () => f.part = v === '1'); if (key === 'on') return edit(null, () => f.on = v === '1');
+    if (key === 'gl' && ok(num, 0, 5)) return edit('Ground level set.', () => f.gl = -num);
+    if (['fw', 'fd', 'pw', 'pd', 'depth', 'blind'].includes(key) && ok(num, key === 'blind' ? 0 : 0.05, 10)) return edit('Foundation size changed.', () => f[key] = num);
+    return toast('Please enter a sensible number') }
+  if (s?.k === 'wall' && ['foot', 'wfw', 'wfd'].includes(k)) {
+    if (k === 'foot') return edit(null, () => { if (v === 'a') delete el.foot; else el.foot = v === '1' });
+    const key = k === 'wfw' ? 'fw' : 'fd'; return edit('Footing size changed.', () => { if (String(v).trim() === '') delete el[key]; else if (ok(num, 0.05, 10)) el[key] = num }) }
+  if (s?.k === 'col' && ['cpw', 'cpd'].includes(k)) { const key = k === 'cpw' ? 'pw' : 'pd'; return edit('Pad size changed.', () => { if (String(v).trim() === '') delete el[key]; else if (ok(num, 0.05, 10)) el[key] = num }) }
+  if (S.length <= 1 && el && s.k === 'd' && ['fill', 'fsc', 'fc'].includes(k)) {
+    if (k === 'fill') return edit(null, () => { if (v) { el.fill = v; if (el.k === 'pline') el.closed = true } else delete el.fill });
+    if (k === 'fc') return edit(null, () => { if (v) el.fc = v; else delete el.fc });
+    if (ok(num, 0.05, 100)) return edit(null, () => el.fsc = num); return toast('Please enter a sensible number') }
+  if (!el) {
+    if (k === 'curType') { P.curType = v; return changed() }
+    const d = P.defaults; d.door ||= { w: 0.9, h: 2.1, sill: 0 }; d.window ||= { w: 1.5, h: 1.2, sill: 0.9 };
+    const map = { dW: ['door', 'w'], dH: ['door', 'h'], nW: ['window', 'w'], nH: ['window', 'h'], nS: ['window', 'sill'] };
+    if (map[k] && ok(num, 0, 6)) { d[map[k][0]][map[k][1]] = num; return changed() }
+    if (k === 'cS' && ok(num, 0.1, 2)) { d.col = num; return changed() }
+    if (k === 'tH' && ok(num, 0.01, 10)) { d.textH = num; return changed() }
+    if (k === 'dmH' && ok(num, 0.01, 10)) { d.dimH = num; return changed() }
+    if (k === 'hP') { d.hatch = v; return changed() }
+    if (k === 'lvName') return edit('Storey renamed.', () => lv.name = v.trim() || lv.name);
+    if (k === 'lvElev' && ok(num, -10, 200)) return edit('Floor level set.', () => lv.elev = num);
+    if (k === 'lvH' && ok(num, 1.5, 20)) return edit('Wall height set.', () => lv.height = num);
+    if (k === 'slabT' && ok(num, 0.05, 1)) return edit('Slab thickness set.', () => P.settings.slabT = num);
+    if (k === 'roofSlab') return edit(null, () => P.settings.roofSlab = v === 'yes');
+    return toast('Please enter a sensible number');
+  }
+  if (s.k === 'wall') {
+    if (k === 'type') return edit('Wall type changed.', () => { el.type = v; el.t = WALL_TYPES[v].t });
+    if (k === 'tmm' && ok(num, 50, 1000)) return edit('Thickness changed.', () => el.t = num / 1000);
+    if (k === 'h') return edit('Height changed.', () => { if (String(v).trim() === '') delete el.h; else if (ok(num, 0.3, 30)) el.h = num });
+    if (k === 'len' && ok(num, 0.1, 500)) { const L = wallLen(el), ux = (el.x2 - el.x1) / L, uy = (el.y2 - el.y1) / L, ox = el.x2, oy = el.y2;
+      return edit('Length changed.', () => { el.x2 = r3(el.x1 + ux * num); el.y2 = r3(el.y1 + uy * num); for (const w of P.walls) if (w !== el && w.lv === el.lv) for (const kk of [1, 2]) if (same(w['x' + kk], ox) && same(w['y' + kk], oy)) { w['x' + kk] = el.x2; w['y' + kk] = el.y2 } }) }
+  } else if (s.k === 'open') {
+    if (k === 'kind') return edit(null, () => { el.kind = v; if (v === 'door') el.sill = 0 });
+    if (['w', 'h', 'sill', 'off'].includes(k) && ok(num, 0, 50)) return edit(null, () => el[k] = num);
+  } else if (s.k === 'col') {
+    if (k === 'y' && ok(num, -1e4, 1e4)) return edit(null, () => el.y = -num);
+    if (['s', 'x'].includes(k) && ok(num, k === 's' ? 0.1 : -1e4, 1e4)) return edit(null, () => el[k] = num);
+  } else {
+    if (k === 'layer') return edit('Layer changed.', () => el.layer = v);
+    if (k === 'color') return edit(null, () => { if (v) el.color = v; else delete el.color });
+    if (k === 'lt') return edit(null, () => el.lt = v);
+    if (k === 'lw') return edit(null, () => el.lw = +v);
+    if (k === 's') return edit('Text changed.', () => el.s = v || el.s);
+    if (k === 'rotd' && ok(num, -360, 360)) return edit(null, () => el.rot = -num * Math.PI / 180);
+    if (k === 'mode') return edit(null, () => el.mode = v);
+    if (k === 'pat') return edit(null, () => el.pat = v);
+    if (k === 'closed') return edit(null, () => el.closed = v === '1');
+    if (k === 'sc' && ok(num, 0.05, 100)) return edit(null, () => el.sc = num);
+    if (k === 'h' && ok(num, 0.01, 20)) return edit(null, () => el.h = num);
+    if ((k === 'rx' || k === 'ry') && ok(num, 0.001, 1e4)) return edit(null, () => el[k] = num);
+    if (k === 'bname' && P.blocks?.[v]) return edit(null, () => el.name = v);
+    if (k === 'r' && ok(num, 0.001, 1e4)) return edit(null, () => el.r = num);
+    if (k === 'len' && ok(num, 0.001, 1e4)) { const L = D(el.x2 - el.x1, el.y2 - el.y1) || 1; return edit('Length changed.', () => { el.x2 = r3(el.x1 + (el.x2 - el.x1) / L * num); el.y2 = r3(el.y1 + (el.y2 - el.y1) / L * num) }) }
+  }
+  toast('Please enter a sensible number'); renderProps();
+}
+
+/* ---------------- 3D ---------------- */
+const c3 = $('#v3'); let R = null;
+try { R = new THREE.WebGLRenderer({ canvas: c3, antialias: true }); R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap; R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.05 } catch (e) { R = null; $('#p3').insertAdjacentHTML('beforeend', '<p class="note" style="position:absolute;inset:auto 12px 12px 12px;background:#0a0f1a;padding:10px;border-radius:8px">3D could not start on this device (WebGL is off). The plan, quantities, saving and IFC export still work.</p>') }
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#cfe0f1');
+const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 2000); camera.position.set(18, 14, 22);
+const ctl = R ? new OrbitControls(camera, c3) : null; if (ctl) { ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.495 }
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f7a, 1.1));
+const sun = new THREE.DirectionalLight(0xfff4e0, 2.2); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; scene.add(sun); scene.add(sun.target);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(400, 64), new THREE.MeshStandardMaterial({ color: '#9fae8a', roughness: 1 })); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.16; ground.receiveShadow = true; scene.add(ground);
+const grp = new THREE.Group(); scene.add(grp);
+const M = { render: new THREE.MeshStandardMaterial({ color: '#efe8da', roughness: 0.92 }), part: new THREE.MeshStandardMaterial({ color: '#f6f2ea', roughness: 0.92 }), rc: new THREE.MeshStandardMaterial({ color: '#c7c9c8', roughness: 0.85 }),
+  slab: new THREE.MeshStandardMaterial({ color: '#bfc2c4', roughness: 0.9 }), roof: new THREE.MeshStandardMaterial({ color: '#a7adb3', roughness: 0.8 }), col: new THREE.MeshStandardMaterial({ color: '#d6d0c4', roughness: 0.9 }),
+  frame: new THREE.MeshStandardMaterial({ color: '#e9edf1', roughness: 0.4, metalness: 0.3 }), glass: new THREE.MeshPhysicalMaterial({ color: '#8fc4e3', roughness: 0.05, transparent: true, opacity: 0.45, metalness: 0.1 }),
+  fwall: new THREE.MeshStandardMaterial({ color: '#a8a29e', roughness: 0.95 }), door: new THREE.MeshStandardMaterial({ color: '#8a5a2b', roughness: 0.6 }), sel: new THREE.MeshStandardMaterial({ color: '#fbbf24', roughness: 0.6, emissive: '#7a4a00', emissiveIntensity: 0.3 }) };
+const v3s = { roof: true, cut: false }; let rbT = 0, fitted = false;
+function rebuild3D() { clearTimeout(rbT); rbT = setTimeout(build3D, 40) }
+function build3D() {
+  if (!R) return;
+  grp.traverse(o => { if (o.geometry) o.geometry.dispose() }); grp.clear();
+  const lvs = [...P.levels].sort((a, b) => a.elev - b.elev), ci = lvs.findIndex(l => l.id === cur);
+  const add = (geo, mat, x, y, z, ry, ud) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); if (ry) m.rotation.y = ry; m.castShadow = true; m.receiveShadow = true; m.userData = ud || {}; grp.add(m); return m };
+  lvs.forEach((lv, i) => {
+    if ((v3s.cut || F.found) && i > ci) return;
+    const base = lv.elev, top = i === lvs.length - 1 || (v3s.cut && i === ci);
+    for (const e of extendedWalls(P, lv.id)) {
+      const w = e.w, H = wallH(P, w), ry = -Math.atan2(e.uy, e.ux), isS = isSel('wall', w.id), mat = isS ? M.sel : w.type === 'b100' ? M.part : w.type === 'rc250' ? M.rc : M.render;
+      const piece = (a, b, y0, y1) => { if (b - a < 0.005 || y1 - y0 < 0.005) return; const m = (a + b) / 2; add(new THREE.BoxGeometry(b - a, y1 - y0, w.t), mat, e.ax + e.ux * m, base + (y0 + y1) / 2, e.ay + e.uy * m, ry, { k: 'wall', id: w.id }) };
+      let c = 0;
+      for (const o of openingsOf(P, w.id)) { const a = e.eA + o.off - o.w / 2, b = e.eA + o.off + o.w / 2, top2 = Math.min(H, o.sill + o.h);
+        piece(c, a, 0, H); piece(a, b, 0, o.sill); piece(a, b, top2, H); c = Math.max(c, b);
+        const oS = isSel('open', o.id), fm = oS ? M.sel : M.frame, mid = (a + b) / 2, px = e.ax + e.ux * mid, pz = e.ay + e.uy * mid, fd = Math.min(w.t, 0.1), bar = 0.05, hh = top2 - o.sill;
+        const fr = (len, h2, along, y) => add(new THREE.BoxGeometry(len, h2, fd), fm, px + e.ux * along, base + y, pz + e.uy * along, ry, { k: 'open', id: o.id });
+        fr(o.w, bar, 0, top2 - bar / 2); if (o.kind === 'window') fr(o.w, bar, 0, o.sill + bar / 2); fr(bar, hh, -o.w / 2 + bar / 2, o.sill + hh / 2); fr(bar, hh, o.w / 2 - bar / 2, o.sill + hh / 2);
+        if (o.kind === 'window') { add(new THREE.BoxGeometry(o.w - 2 * bar, hh - 2 * bar, 0.012), M.glass, px, base + o.sill + hh / 2, pz, ry, { k: 'open', id: o.id }).castShadow = false; fr(0.035, hh - 2 * bar, 0, o.sill + hh / 2) }
+        else { const lw = o.w - 2 * bar, piv = new THREE.Group(), hx = px - e.ux * (o.w / 2 - bar), hz = pz - e.uy * (o.w / 2 - bar); piv.position.set(hx, base, hz); piv.rotation.y = ry - 0.45;
+          const leaf = new THREE.Mesh(new THREE.BoxGeometry(lw, hh - bar, 0.045), oS ? M.sel : M.door); leaf.position.set(lw / 2, (hh - bar) / 2, 0); leaf.castShadow = true; leaf.userData = { k: 'open', id: o.id }; piv.add(leaf); grp.add(piv) } }
+      piece(c, e.len, 0, H);
+    }
+    for (const cl of P.columns.filter(c => c.lv === lv.id)) add(new THREE.BoxGeometry(cl.s, lv.height, cl.s), isSel('col', cl.id) ? M.sel : M.col, cl.x, base + lv.height / 2, cl.y, 0, { k: 'col', id: cl.id });
+    const t = P.settings.slabT || 0.15, rects = slabFor(P, lv.id);
+    if (!(F.found && i === 0)) for (const r of rects) add(new THREE.BoxGeometry(r.x1 - r.x0, t, r.z1 - r.z0), M.slab, (r.x0 + r.x1) / 2, base - t / 2, (r.z0 + r.z1) / 2, 0, { k: 'slab' });
+    if (top && v3s.roof && !F.found && P.settings.roofSlab !== false && !(v3s.cut && i === ci && i < lvs.length - 1)) for (const r of rects) add(new THREE.BoxGeometry(r.x1 - r.x0 + 0.3, t, r.z1 - r.z0 + 0.3), M.roof, (r.x0 + r.x1) / 2, base + lv.height + t / 2, (r.z0 + r.z1) / 2, 0, { k: 'roof' });
+  });
+  ground.visible = !F.found; if (ctl) ctl.maxPolarAngle = F.found ? Math.PI * 0.6 : Math.PI * 0.495;
+  if (F.found && foundSet(P).on !== false) {
+    const FD = foundations(P), lv0 = lvs[0], us = lv0.elev - (P.settings.slabT || 0.15);
+    for (const t of FD.strips) { const ry = -Math.atan2(t.uy, t.ux), L = D(t.bx - t.ax, t.by - t.ay); add(new THREE.BoxGeometry(L, t.fd, t.fw), isSel('wall', t.w.id) ? M.sel : M.rc, (t.ax + t.bx) / 2, t.bot + t.fd / 2, (t.ay + t.by) / 2, ry, { k: 'wall', id: t.w.id }) }
+    for (const e of extendedWalls(P, lv0.id)) { const t = FD.strips.find(x => x.w === e.w); if (!t || us - t.top < 0.01) continue; add(new THREE.BoxGeometry(e.len, us - t.top, e.w.t), M.fwall, (e.ax + e.bx) / 2, t.top + (us - t.top) / 2, (e.ay + e.by) / 2, -Math.atan2(e.uy, e.ux), { k: 'wall', id: e.w.id }) }
+    for (const p of FD.pads) { add(new THREE.BoxGeometry(p.pw, p.pd, p.pw), isSel('col', p.c.id) ? M.sel : M.rc, p.c.x, p.bot + p.pd / 2, p.c.y, 0, { k: 'col', id: p.c.id }); if (us - p.top > 0.01) add(new THREE.BoxGeometry(p.c.s, us - p.top, p.c.s), M.col, p.c.x, p.top + (us - p.top) / 2, p.c.y, 0, { k: 'col', id: p.c.id }) }
+  }
+  const bb = new THREE.Box3().setFromObject(grp);
+  if (!bb.isEmpty()) { const c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3()).length() || 10;
+    sun.position.set(c.x + sz * 0.6, c.y + sz * 1.1, c.z + sz * 0.45); sun.target.position.copy(c); const sc = sun.shadow.camera; sc.left = sc.bottom = -sz; sc.right = sc.top = sz; sc.near = 0.1; sc.far = sz * 4; sc.updateProjectionMatrix();
+    if (!fitted) { fit3D(); fitted = true } }
+}
+function fit3D() { const bb = new THREE.Box3().setFromObject(grp); if (bb.isEmpty()) return; const c = bb.getCenter(new THREE.Vector3()), s = bb.getSize(new THREE.Vector3()).length() || 10;
+  const asp = Math.max(0.3, camera.aspect || 1), d = (s * 0.62) / Math.tan(camera.fov * Math.PI / 360) / Math.min(1, asp), v = new THREE.Vector3(0.62, 0.5, 0.6).normalize();
+  ctl.target.copy(c); camera.position.copy(c).addScaledVector(v, d); camera.near = s / 200; camera.far = s * 60; camera.updateProjectionMatrix() }
+function size3() { if (!R) return; const r = c3.parentElement.getBoundingClientRect(); if (!r.width || !r.height) return; R.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); if (!size3.done) { size3.done = true; fit3D() } }
+new ResizeObserver(size3).observe($('#p3'));
+if (R) (function loop() { requestAnimationFrame(loop); ctl.update(); R.render(scene, camera) })();
+// click to select in 3D
+let d3 = null; c3.addEventListener('pointerdown', e => d3 = [e.clientX, e.clientY]);
+c3.addEventListener('pointerup', e => { if (!d3 || Math.hypot(e.clientX - d3[0], e.clientY - d3[1]) > 5) return; const r = c3.getBoundingClientRect(), rc = new THREE.Raycaster();
+  rc.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), camera);
+  const hit = rc.intersectObjects(grp.children, true).find(h => h.object.userData.k && ['wall', 'open', 'col'].includes(h.object.userData.k));
+  if (hit) { const u = hit.object.userData, lvId = u.k === 'wall' ? P.walls.find(w => w.id === u.id)?.lv : u.k === 'open' ? P.walls.find(w => w.id === P.openings.find(o => o.id === u.id)?.wall)?.lv : P.columns.find(c => c.id === u.id)?.lv; if (lvId) cur = lvId; setTool('select'); S = [{ k: u.k, id: u.id }] } else S = [];
+  renderSide(); renderProps(); drawPlan(); rebuild3D() });
+$('#b3fit').onclick = fit3D;
+$('#b3roof').onclick = e => { v3s.roof = !v3s.roof; e.currentTarget.setAttribute('aria-pressed', v3s.roof); build3D() };
+$('#b3cut').onclick = e => { v3s.cut = !v3s.cut; e.currentTarget.setAttribute('aria-pressed', v3s.cut); build3D() };
+
+/* ---------------- views, toggles ---------------- */
+document.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { document.querySelectorAll('[data-v]').forEach(x => x.setAttribute('aria-pressed', x === b)); const st = $('#stage'); st.classList.toggle('plan', b.dataset.v === 'plan'); st.classList.toggle('v3d', b.dataset.v === '3d'); requestAnimationFrame(() => { sizePlan(); fitPlan(); size3(); fit3D() }) });
+document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { F[b.dataset.f] = !F[b.dataset.f]; b.setAttribute('aria-pressed', F[b.dataset.f]); drawPlan() });
+document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => setTool(b.dataset.t));
+$('#bUndo').onclick = undo; $('#bEnter').onclick = () => { const c = $('#cmd'), v = c.value; c.value = ''; command(v) }; $('#bEsc').onclick = () => { $('#cmd').value = ''; cancel() }; $('#bRedo').onclick = redo;
+$('#pname').onchange = e => edit('Project renamed.', () => P.name = e.target.value.trim() || 'Untitled');
+
+/* ---------------- saving: this browser, cloud projects, files ---------------- */
+let db = null, dl = null;
+(async () => { try { db = await window.claude?.use?.('db') } catch (e) { db = null } })();
+(async () => { try { dl = await window.claude?.use?.('downloads') } catch (e) { dl = null } })();
+function localList() { try { return JSON.parse(store.get('ks2:projects') || '{}') } catch (e) { return {} } }
+async function cloudSave() {
+  const all = localList(); all[P.id] = { name: P.name, updated: P.updated, data: JSON.stringify(P) }; store.set('ks2:projects', JSON.stringify(all));
+  if (db) { try { await db.collection('projects').doc(P.id).set({ name: P.name, updated: P.updated, data: JSON.stringify(P) }) } catch (e) { console.warn(e) } }
+}
+async function listProjects() {
+  const out = new Map(Object.entries(localList()).map(([id, v]) => [id, { id, ...v, where: 'this device' }]));
+  if (db) { try { const snap = await db.collection('projects').get(); for (const d of snap.docs) { const v = d.data(); const o = out.get(d.id); if (!o || (v.updated || 0) >= (o.updated || 0)) out.set(d.id, { id: d.id, ...v, where: 'cloud' }) } } catch (e) { } }
+  return [...out.values()].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+}
+function closeModal() { $('#modal').classList.remove('on') }
+$('#modal').onclick = e => { if (e.target.id === 'modal') closeModal() };
+$('#bOpen').onclick = async () => {
+  $('#mcard').innerHTML = '<h2>Projects</h2><p class="note">Loading…</p>'; $('#modal').classList.add('on');
+  const ps = await listProjects();
+  $('#mcard').innerHTML = `<h2>Projects</h2><div class="plist">${ps.map(p => `<button class="b" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><span class="note">${new Date(p.updated || 0).toLocaleDateString('en-JM')} · ${esc(p.where)}</span></button>`).join('') || '<p class="note">No saved projects yet.</p>'}</div>
+   <p class="note">${db ? 'Projects save to your account automatically, so they open on any device.' : 'Projects save in this browser automatically.'}</p><div class="g2"><button class="b" id="mFile">Open a .keystone file</button><button class="b" id="mClose">Close</button></div>`;
+  $('#mcard').querySelectorAll('[data-id]').forEach(b => b.onclick = () => { const p = ps.find(x => x.id === b.dataset.id); try { loadProject(JSON.parse(p.data)) } catch (e) { toast('Could not open that project') } closeModal() });
+  $('#mFile').onclick = () => $('#fOpen').click(); $('#mClose').onclick = closeModal;
+};
+function loadProject(np) { if (!np?.walls || !np.levels?.length) return toast('That is not a KEYSTONE project'); cloudSave(); P = norm(np); cur = P.levels[0].id; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); toast('Opened ' + P.name) }
+$('#bNew').onclick = () => { cloudSave(); P = norm(newProject('New project')); cur = 'L1'; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); setTool('rect'); toast('New project — draw a room to start') };
+$('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { loadProject(JSON.parse(await f.text())); closeModal() } catch (err) { toast('Could not read that file') } };
+const OK_EXT = /\.(gif|png|jpe?g|webp|txt|json|md|docx|pptx|csv|html|svg|pdf|xlsx|zip)$/i;
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })();
+function zipStore(files) { // files: [{name, data: Uint8Array}] → Uint8Array (stored, no compression)
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  for (const f of files) {
+    let c = 0xFFFFFFFF; for (const b of f.data) c = CRC[(c ^ b) & 255] ^ (c >>> 8); c = (c ^ 0xFFFFFFFF) >>> 0;
+    const nm = enc.encode(f.name), h = new DataView(new ArrayBuffer(30)); h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint32(14, c, true); h.setUint32(18, f.data.length, true); h.setUint32(22, f.data.length, true); h.setUint16(26, nm.length, true);
+    const ce = new DataView(new ArrayBuffer(46)); ce.setUint32(0, 0x02014b50, true); ce.setUint16(4, 20, true); ce.setUint16(6, 20, true); ce.setUint16(8, 0x0800, true); ce.setUint32(16, c, true); ce.setUint32(20, f.data.length, true); ce.setUint32(24, f.data.length, true); ce.setUint16(28, nm.length, true); ce.setUint32(42, off, true);
+    parts.push(new Uint8Array(h.buffer), nm, f.data); cen.push(new Uint8Array(ce.buffer), nm); off += 30 + nm.length + f.data.length;
+  }
+  const cl = cen.reduce((s, a) => s + a.length, 0), e = new DataView(new ArrayBuffer(22)); e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cl, true); e.setUint32(16, off, true);
+  const all = [...parts, ...cen, new Uint8Array(e.buffer)], out = new Uint8Array(all.reduce((s, a) => s + a.length, 0)); let p = 0; for (const a of all) { out.set(a, p); p += a.length } return out;
+}
+async function giveFile(name, data, type) {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
+  if (dl) {
+    const zipped = !OK_EXT.test(name), nm = zipped ? name.replace(/\.[^.]+$/, '') + '.zip' : name;
+    try { await dl.save({ filename: nm, data: zipped ? zipStore([{ name, data: bytes }]) : bytes.slice() }); return toast(zipped ? 'Saved ' + nm + ' (unzip it to get ' + name + ')' : 'Saved ' + nm) }
+    catch (e) { if (e?.code === 'declined') return; if (e?.code === 'rate_limited') return toast('A save is already waiting — try again in a moment'); if (e?.code === 'host_unavailable') return toast('This app cannot save files — open KEYSTONE in a browser to save') }
+  }
+  try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); toast('Saved ' + name) } catch (e) { toast('Your browser blocked the download') }
+}
+const fname = ext => (P.name || 'project').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, ' ') + ext;
+$('#bFile').onclick = () => giveFile(fname(dl ? '.keystone.json' : '.keystone'), JSON.stringify(P, null, 1), 'application/json');
+$('#bIfc').onclick = () => { if (!P.walls.length) return toast('Draw some walls first'); giveFile(fname('.ifc'), writeIFC(P), 'application/x-step') };
+
+/* ---------------- DXF out / in ---------------- */
+function dxfPrims() {
+  const out = [], push = (o, d) => out.push({ layer: d ? (P.layers.find(l => l.id === d.layer) || P.layers[0]).name : o.layer, color: d?.color, lt: d?.lt, ...o });
+  for (const e of extendedWalls(P, cur)) {
+    const t = e.w.t / 2, nx = -e.uy, ny = e.ux, A = s => ({ x: e.ax + e.ux * s, y: e.ay + e.uy * s }), L = (s0, s1, k) => { const a = A(s0), b = A(s1); out.push({ t: 'line', layer: 'A-WALL', x1: a.x + nx * t * k, y1: a.y + ny * t * k, x2: b.x + nx * t * k, y2: b.y + ny * t * k }) }, cap = s => { const a = A(s); out.push({ t: 'line', layer: 'A-WALL', x1: a.x + nx * t, y1: a.y + ny * t, x2: a.x - nx * t, y2: a.y - ny * t }) };
+    const gaps = (F.found ? [] : openingsOf(P, e.w.id)).map(o => [e.eA + o.off - o.w / 2, e.eA + o.off + o.w / 2]).sort((a, b) => a[0] - b[0]); let s0 = 0;
+    for (const [a, b] of gaps) { if (a > s0) { L(s0, a, 1); L(s0, a, -1) } cap(a); cap(b); s0 = b } if (e.len > s0) { L(s0, e.len, 1); L(s0, e.len, -1) } cap(0); cap(e.len);
+    for (const o of F.found ? [] : openingsOf(P, e.w.id)) {
+      const a = e.eA + o.off - o.w / 2, b = e.eA + o.off + o.w / 2, P0 = A(a), P1 = A(b);
+      if (o.kind === 'window') for (const k of [-0.35, 0.35]) out.push({ t: 'line', layer: 'A-GLAZ', x1: P0.x + nx * t * k, y1: P0.y + ny * t * k, x2: P1.x + nx * t * k, y2: P1.y + ny * t * k });
+      else { const hx = P0.x + nx * t, hy = P0.y + ny * t, a0 = Math.atan2(e.uy, e.ux); out.push({ t: 'line', layer: 'A-DOOR', x1: hx, y1: hy, x2: hx + Math.cos(a0 + Math.PI / 2) * o.w, y2: hy + Math.sin(a0 + Math.PI / 2) * o.w }); out.push({ t: 'arc', layer: 'A-DOOR', cx: hx, cy: hy, r: o.w, a0, a1: a0 + Math.PI / 2 }) }
+    }
+  }
+  if (F.found) { const FD = foundations(P); for (const t of FD.strips) { const h = t.fw / 2, nx = -t.uy * h, ny = t.ux * h; out.push({ t: 'poly', layer: 'S-FOOT', lt: 'hidden', closed: true, pts: [[t.ax + nx, t.ay + ny], [t.bx + nx, t.by + ny], [t.bx - nx, t.by - ny], [t.ax - nx, t.ay - ny]] }) }
+    for (const p of FD.pads) { const h = p.pw / 2; out.push({ t: 'poly', layer: 'S-FOOT', lt: 'hidden', closed: true, pts: [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]] }); out.push({ t: 'text', layer: 'S-FOOT', x: p.c.x + h + 0.2, y: p.c.y - h - 0.1, h: 0.2, s: p.mark, rot: 0 }) } }
+  for (const c of P.columns) if (c.lv === cur) out.push({ t: 'poly', layer: 'S-COLS', closed: true, pts: [[c.x - c.s / 2, c.y - c.s / 2], [c.x + c.s / 2, c.y - c.s / 2], [c.x + c.s / 2, c.y + c.s / 2], [c.x - c.s / 2, c.y + c.s / 2]] });
+  const item = d => {
+    switch (d.k) {
+      case 'line': return push({ t: 'line', x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 }, d);
+      case 'pline': return push({ t: 'poly', pts: d.pts, closed: d.closed }, d);
+      case 'hatch': return push({ t: 'poly', pts: d.pts, closed: true }, d);
+      case 'ellipse': return push({ t: 'poly', pts: curvePts(d), closed: true }, d);
+      case 'spline': return push({ t: 'poly', pts: curvePts(d), closed: d.closed }, d);
+      case 'circle': return push({ t: 'circle', cx: d.cx, cy: d.cy, r: d.r }, d);
+      case 'arc': return push({ t: 'arc', cx: d.cx, cy: d.cy, r: d.r, a0: d.a0, a1: d.a1 }, d);
+      case 'text': return push({ t: 'text', x: d.x, y: d.y, h: d.h, s: d.s, rot: d.rot || 0 }, d);
+      case 'dim': { const g = dimG(d); for (const [a, b] of [[g.a, g.A], [g.b, g.B], [g.A, g.B]]) push({ t: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y }, d); let a = Math.atan2(g.u.y, g.u.x); if (a > Math.PI / 2 || a <= -Math.PI / 2) a += Math.PI; const w = textW({ s: dimText(g), h: d.h }); return push({ t: 'text', x: (g.A.x + g.B.x) / 2 - Math.cos(a) * w / 2 + Math.sin(a) * d.h * 0.3, y: (g.A.y + g.B.y) / 2 - Math.sin(a) * w / 2 - Math.cos(a) * d.h * 0.3, h: d.h, s: dimText(g), rot: a }, d) }
+      case 'insert': blockDepth++; try { for (const it of blockItems(d)) item(it) } finally { blockDepth-- } return;
+    }
+  };
+  for (const d of P.draft) if (visible(d)) item(d);
+  return out;
+}
+function exportDXF() {
+  const prims = dxfPrims(); if (!prims.length) return toast('Nothing on this storey to export');
+  const layers = [...P.layers, { name: 'A-WALL', color: '#ffffff' }, { name: 'A-DOOR', color: '#ff7f00' }, { name: 'A-GLAZ', color: '#00ffff' }, { name: 'S-COLS', color: '#0000ff' }, { name: 'S-FOOT', color: '#808080' }];
+  giveFile(fname(' - ' + level(P, cur).name + '.dxf'), toDXF(prims, layers), 'application/dxf');
+}
+const UNITS = { 1: [0.0254, 'inches'], 2: [0.3048, 'feet'], 4: [0.001, 'millimetres'], 5: [0.01, 'centimetres'], 6: [1, 'metres'] };
+function importDXF(text, fileName) {
+  let R; try { R = parseDXF(text) } catch (e) { return toast('That file could not be read as DXF') }
+  if (!R.ents.length) return toast(/^AC10/.test(text.slice(0, 6)) ? 'That looks like a DWG file — save it as DXF in AutoCAD first' : 'No drawing found in that DXF');
+  let u = UNITS[R.insunits]?.[0], uname = UNITS[R.insunits]?.[1];
+  if (!u) { let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const e of R.ents) { const x = e.x1 ?? e.cx ?? e.x ?? e.pts?.[0]?.[0], y = e.y1 ?? e.cy ?? e.y ?? e.pts?.[0]?.[1]; if (isFinite(x) && isFinite(y)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y) } } const span = Math.max(x1 - x0, y1 - y0); if (span > 2000) { u = 0.001; uname = 'millimetres (guessed from the size)' } else { u = 1; uname = 'metres (guessed from the size)' } }
+  const lmap = { '0': '0' }, colors = ['#f87171', '#60a5fa', '#e879f9', '#22d3ee', '#4ade80', '#facc15'];
+  const layerFor = name => { name = name || '0'; if (lmap[name]) return lmap[name]; const ex = P.layers.find(l => l.name.toLowerCase() === name.toLowerCase()); if (ex) return lmap[name] = ex.id; const id = uid('Y'), L = R.layers[name]; P.layers.push({ id, name, color: L?.color || colors[P.layers.length % 6], on: L?.on !== false, lock: false }); return lmap[name] = id };
+  const bmap = {};
+  const conv = (e, inBlock) => {
+    const pt = (x, y) => [r3(x * u), r3(-y * u)], base = { layer: layerFor(e.layer), ...(e.color ? { color: e.color } : {}), ...(e.lt ? { lt: e.lt } : {}) };
+    switch (e.k) {
+      case 'line': { const [x1, y1] = pt(e.x1, e.y1), [x2, y2] = pt(e.x2, e.y2); return [{ ...base, k: 'line', x1, y1, x2, y2 }] }
+      case 'pline': return [{ ...base, k: 'pline', closed: e.closed, pts: e.pts.map(p => pt(p[0], p[1])) }];
+      case 'spline': return [{ ...base, k: 'spline', closed: e.closed, pts: e.pts.map(p => pt(p[0], p[1])) }];
+      case 'hatch': return e.pts.length > 2 ? [{ ...base, k: 'hatch', pat: e.pat, sc: 1, pts: e.pts.map(p => pt(p[0], p[1])) }] : [];
+      case 'circle': { const [cx_, cy_] = pt(e.cx, e.cy); return [{ ...base, k: 'circle', cx: cx_, cy: cy_, r: r3(e.r * u) }] }
+      case 'arc': { const [cx_, cy_] = pt(e.cx, e.cy); return [{ ...base, k: 'arc', cx: cx_, cy: cy_, r: r3(e.r * u), a0: -e.a1, a1: -e.a0 }] }
+      case 'ellipse': { const [cx_, cy_] = pt(e.cx, e.cy); return [{ ...base, k: 'ellipse', cx: cx_, cy: cy_, rx: r3(e.rx * u), ry: r3(e.ry * u), rot: -e.rot }] }
+      case 'text': { let [x, y] = pt(e.x, e.y); const h = Math.max(0.001, e.h * u), rot = -(e.rot || 0), w = textW({ s: e.s, h }), c = Math.cos(rot), sn = Math.sin(rot), ax = -w * (e.ha || 0) / 2, dy = e.va === 2 ? h : e.va === 1 ? h / 2 : 0; x = r3(x + c * ax - sn * dy); y = r3(y + sn * ax + c * dy); return [{ ...base, k: 'text', x, y, h: r3(h), s: e.s, rot }] }
+      case 'insert': { const bn = defBlock(e.name); if (!bn) return []; const [x, y] = pt(e.x, e.y), ins = { ...base, k: 'insert', name: bn, x, y, sc: Math.abs(e.sy || 1), rot: -(e.rot || 0), ...(e.sx < 0 ? { mx: -1 } : {}) };
+        if (e.name.startsWith('*') && !inBlock) { blockDepth = 0; return blockItems({ ...ins, lv: dlv() }).map(it => { delete it.lv; return it }) } return [ins] }
+    }
+    return [];
+  };
+  const defBlock = name => { if (bmap[name] !== undefined) return bmap[name]; const B = R.blocks[name]; if (!B) return bmap[name] = null; let nm = name.replace(/^\*/, 'anon_'), k = 2; while (P.blocks?.[nm]) nm = name.replace(/^\*/, 'anon_') + '_' + k++; bmap[name] = nm; P.blocks ||= {}; P.blocks[nm] = { base: { x: r3(B.base.x * u), y: r3(-B.base.y * u) }, items: [] }; P.blocks[nm].items = B.ents.flatMap(e => conv(e, true)); return nm };
+  let n = 0;
+  edit(null, () => { for (const e of R.ents) for (const it of conv(e, false)) { P.draft.push({ id: uid('D'), lv: dlv(), ...it }); n++ } });
+  const sk = Object.entries(R.skipped).filter(([k]) => !['POINT', 'VIEWPORT', 'SEQEND', 'ATTDEF'].includes(k)).map(([k, v]) => v + ' ' + k).join(', ');
+  closeModal(); fitPlan(); log('Imported ' + n + ' items from ' + (fileName || 'DXF') + ', read as ' + uname + '.' + (sk ? ' Not brought in: ' + sk + '.' : '')); toast('Imported ' + n + ' items (' + uname.split(' ')[0] + ')');
+}
+
+/* ---------------- print to PDF ---------------- */
+function loadJsPDF() { if (window.jspdf) return Promise.resolve(window.jspdf); return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = './lib/jspdf.umd.min.js'; sc.onload = () => res(window.jspdf); sc.onerror = () => rej(new Error('The PDF maker did not load')); document.head.appendChild(sc) }) }
+const PAPER = { A4: [297, 210], A3: [420, 297], A2: [594, 420], A1: [841, 594], A0: [1189, 841] };
+async function makePDF(o) {
+  let [W, H] = PAPER[o.paper]; if (o.orient === 'p') [W, H] = [H, W];
+  const m = 10, tb = 20, fw = W - 2 * m, fh = H - 2 * m - tb;
+  let bb; if (o.area === 'view') { const r = cv.getBoundingClientRect(), a = S2W(0, 0), b = S2W(r.width, r.height); bb = [a.x, a.y, b.x, b.y] } else bb = extents();
+  if (!bb) return toast('Nothing to print on this storey');
+  const bw = Math.max(bb[2] - bb[0], 0.1), bh = Math.max(bb[3] - bb[1], 0.1), mx = (bb[0] + bb[2]) / 2, my = (bb[1] + bb[3]) / 2;
+  let scale = +o.scale; if (!scale) { const need = Math.max(bw * 1000 / (fw * 0.92), bh * 1000 / (fh * 0.92)); scale = [1, 2, 5, 10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 500, 1000, 1250, 2000, 2500, 5000, 10000].find(v => v >= need) || Math.ceil(need) }
+  const dpi = W * H > 500000 ? 110 : W * H > 250000 ? 140 : 200, pxmm = dpi / 25.4, cw = Math.round(fw * pxmm), ch = Math.round(fh * pxmm);
+  const can = document.createElement('canvas'); can.width = cw; can.height = ch; const keep = { cx, s: cam.s, ox: cam.ox, oy: cam.oy };
+  try { cx = can.getContext('2d'); PLOT = { w: cw, h: ch, pxmm, mono: o.mono }; cam.s = pxmm * 1000 / scale; cam.ox = cw / 2 - mx * cam.s; cam.oy = ch / 2 - my * cam.s; drawPlan() }
+  finally { PLOT = null; cx = keep.cx; cam.s = keep.s; cam.ox = keep.ox; cam.oy = keep.oy; drawPlan() }
+  const { jsPDF } = await loadJsPDF(), doc = new jsPDF({ orientation: W > H ? 'landscape' : 'portrait', unit: 'mm', format: o.paper.toLowerCase() });
+  doc.addImage(can.toDataURL('image/png'), 'PNG', m, m, fw, fh, undefined, 'FAST');
+  doc.setDrawColor(0); doc.setLineWidth(0.5); doc.rect(m, m, fw, fh + tb);
+  const ty = m + fh; doc.setLineWidth(0.35); doc.line(m, ty, m + fw, ty);
+  const cols = [['PROJECT', P.name, 0.3], ['DRAWING', o.title, 0.28], ['SCALE', '1:' + scale + ' @ ' + o.paper, 0.12], ['DATE', new Date().toLocaleDateString('en-JM'), 0.1], ['DRAWN BY', o.by || '—', 0.12], ['SHEET', o.sheet || '—', 0.08]];
+  let x = m; for (const [k, v, f] of cols) { const w = fw * f; if (x > m) doc.line(x, ty, x, ty + tb); doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(110); doc.text(k, x + 2, ty + 4.5); doc.setFont('helvetica', 'bold'); doc.setFontSize(k === 'PROJECT' || k === 'DRAWING' ? 11 : 9.5); doc.setTextColor(0); doc.text(doc.splitTextToSize(String(v || ''), w - 4).slice(0, 2), x + 2, ty + 10.5); x += w }
+  const nice = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500], len = nice.find(v => v * 1000 / scale >= 25) || 1, Lmm = len * 1000 / scale, bx = m + 5, by = m + fh - 7;
+  doc.setFillColor(255); doc.rect(bx - 2, by - 5, Lmm + 18, 10, 'F'); doc.setLineWidth(0.2); for (let k = 0; k < 4; k++) { doc.setFillColor(k % 2 ? 255 : 0); doc.rect(bx + Lmm * k / 4, by, Lmm / 4, 1.6, 'FD') }
+  doc.setFontSize(6.5); doc.setFont('helvetica', 'normal'); doc.text('0', bx, by - 1); doc.text(len + ' m', bx + Lmm, by - 1);
+  doc.setFontSize(6); doc.setTextColor(120); doc.text('KEYSTONE BIM', m + fw - 2, m + fh - 2, { align: 'right' });
+  const fits = bw * 1000 / scale <= fw + 1 && bh * 1000 / scale <= fh + 1;
+  await giveFile(fname(' - ' + (o.title || 'plan').replace(/[^\w\- ]+/g, '') + '.pdf'), doc.output('arraybuffer'), 'application/pdf');
+  if (!fits) log('Note: at 1:' + scale + ' the drawing is bigger than the ' + o.paper + ' sheet, so the edges were cut off. Choose a bigger paper or a smaller scale (e.g. 1:' + scale * 2 + ').');
+}
+function openOutput() {
+  const sel = (id, label, opts, v) => `<label class="f">${label}<select id="${id}">${opts.map(([a, b]) => `<option value="${a}" ${a === v ? 'selected' : ''}>${b}</option>`).join('')}</select></label>`;
+  $('#mcard').innerHTML = `<h2>Print & DXF</h2><h3 class="mh">Print to PDF</h3>
+    <div class="g2">${sel('pp', 'Paper', Object.keys(PAPER).map(k => [k, k]), dflt('plotPaper', 'A3'))}${sel('po', 'Orientation', [['l', 'Landscape'], ['p', 'Portrait']], dflt('plotOrient', 'l'))}</div>
+    <div class="g2">${sel('ps', 'Scale', [['0', 'Fit to paper'], ['20', '1:20'], ['50', '1:50'], ['100', '1:100'], ['200', '1:200'], ['500', '1:500'], ['1000', '1:1000']], dflt('plotScale', '100'))}${sel('pa', 'What to print', [['ext', 'Whole storey'], ['view', 'What is on screen']], 'ext')}</div>
+    ${sel('pm', 'Colours', [['1', 'Black and white'], ['0', 'Colour']], '1')}
+    <label class="f">Drawing title<input id="pt" value="${esc(F.found ? 'Foundation plan' : level(P, cur).name + ' plan')}"></label>
+    <div class="g2"><label class="f">Drawn by<input id="pd" value="${esc(dflt('drawnBy', ''))}"></label><label class="f">Sheet no.<input id="pn" value="${esc(dflt('sheetNo', 'A-101'))}"></label></div>
+    <button class="b p" id="mPdf" style="width:100%">Make PDF</button>
+    <h3 class="mh">DXF — for AutoCAD</h3><p class="note">Export sends this storey (walls, doors, windows, columns and all drawing items) as a DXF that AutoCAD opens. To bring an AutoCAD drawing in, save it as DXF in AutoCAD first (Save As → DXF); DWG files can't be read here.</p>
+    <div class="g2"><button class="b" id="mDxfOut">Export DXF</button><button class="b" id="mDxfIn">Import DXF</button></div><p></p><button class="b" id="mClose" style="width:100%">Close</button>`;
+  $('#modal').classList.add('on');
+  $('#mClose').onclick = closeModal; $('#mDxfOut').onclick = exportDXF; $('#mDxfIn').onclick = () => $('#fDxf').click();
+  $('#mPdf').onclick = async () => { const o = { paper: $('#pp').value, orient: $('#po').value, scale: $('#ps').value, area: $('#pa').value, mono: $('#pm').value === '1', title: $('#pt').value.trim(), by: $('#pd').value.trim(), sheet: $('#pn').value.trim() };
+    Object.assign(P.defaults, { plotPaper: o.paper, plotOrient: o.orient, plotScale: o.scale, drawnBy: o.by, sheetNo: o.sheet }); store.set('ks2:current', JSON.stringify(P));
+    const b = $('#mPdf'); b.disabled = true; b.textContent = 'Making PDF…'; try { await makePDF(o) } catch (e) { console.error(e); toast('Could not make the PDF: ' + (e.message || e)) } finally { b.disabled = false; b.textContent = 'Make PDF' } };
+}
+$('#fDxf').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (/\.dwg$/i.test(f.name)) return toast('DWG files can\'t be read here — save it as DXF in AutoCAD first'); toast('Reading ' + f.name + '…'); importDXF(await f.text(), f.name) };
+document.querySelectorAll('[data-act=out]').forEach(b => b.onclick = openOutput);
+
+
+/* ---------------- start ---------------- */
+
+/* ---------------- start ---------------- */
+window.KS2 = { get P() { return P }, get g3() { return { ground: ground.visible, n: grp.children.length } }, get S() { return S }, set S(v) { S = v; afterSelect() }, toScreen: (x, y) => { const r = cv.getBoundingClientRect(), [a, b] = W2S(x, y); return [a + r.left, b + r.top] }, writeIFC: () => writeIFC(P), command, setTool, quantities: () => quantities(P), fitPlan };
+$('#pname').value = P.name; renderSide(); renderProps(); setTool('select'); requestAnimationFrame(() => { sizePlan(); fitPlan(); size3(); build3D() });

@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KEYSTONE BIM</title>
+<meta name="claude:search" content="A BIM model viewer for construction: open IFC building models in 3D, click elements to read their properties, pull quantities (counts, lengths, areas, volumes) by storey and element type, and track 4D site progress by colouring the model against planned dates. Light interface with a blueprint-blue bar and a 3D viewport, similar to an IFC viewer or model-based takeoff tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<script type="importmap">{"imports":{"three":"./lib/three.module.min.js"}}</script>
+<style>
+/* VOICE: practical site-office tool, confident and clear.
+   IDEA: a blueprint table — the model is the drawing, panels are the take-off sheets.
+   PICTURE: the live 3D model fills the main screen.
+   COLOUR and TYPE: blueprint blue bar, white solid panels, safety-yellow actions; Inter Tight + Inter.
+   LAYOUT: tabbed sheet panel left, model right; stacks model-over-panel on phones. */
+:root{color-scheme:light;--bg:#e9eef6;--panel:#ffffff;--ink:#111827;--mute:#4b5563;--line:#d3dbe7;--blue:#1d4ed8;--blue2:#163ea8;--yel:#facc15;--grn:#16a34a;--amb:#f59e0b;--red:#dc2626;--gry:#9ca3af}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{display:flex;align-items:center;gap:12px;background:var(--blue);color:#fff;padding:8px max(2vw,12px);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto}
+.brand h1{font-size:20px;letter-spacing:.02em}
+.brand small{display:block;font-size:12px;color:#dbe6ff}
+.btn{border:0;border-radius:10px;padding:9px 14px;min-height:42px;font-weight:600;background:#fff;color:var(--ink)}
+.btn.y{background:var(--yel);color:#111}
+.btn.b{background:var(--blue);color:#fff}
+.btn.s{min-height:36px;padding:6px 11px;font-size:14px}
+.btn:disabled{opacity:.5;cursor:default}
+.side .btn:not(.b):not(.y){border:2px solid var(--line)}
+.tabs{display:flex;gap:6px;padding:8px max(2vw,12px);background:#fff;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{border:2px solid var(--line);background:#fff;border-radius:999px;padding:7px 16px;font-weight:600;min-height:40px;white-space:nowrap}
+.tab[aria-selected=true]{background:var(--blue);border-color:var(--blue);color:#fff}
+</style>
+<header class="top">
+  <div class="brand">
+    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path d="M6 30 L13 6 H23 L30 30 Z" fill="#facc15"/><path d="M14.5 30 L17 18 H19 L21.5 30 Z" fill="#1d4ed8"/><path d="M13 6 H23 L21.6 11 H14.4 Z" fill="#fff"/></svg>
+    <div><h1>KEYSTONE BIM</h1><small id="modelName">Loading…</small></div>
+  </div>
+  <a class="btn" href="index.html" style="text-decoration:none;display:inline-flex;align-items:center">Design studio</a>
+  <button class="btn y" id="openBtn">Open IFC file</button>
+  <button class="btn" id="demoBtn">Demo building</button>
+  <input type="file" id="fileIn" accept=".ifc" hidden><input type="file" id="pdfIn" accept=".pdf,application/pdf" hidden>
+</header>
+<nav class="tabs" role="tablist">
+  <button class="tab" role="tab" data-tab="model" aria-selected="true">Model</button>
+  <button class="tab" role="tab" data-tab="qty" aria-selected="false">Quantities</button>
+  <button class="tab" role="tab" data-tab="prog" aria-selected="false">4D progress</button>
+  <button class="tab" role="tab" data-tab="draw" aria-selected="false">Drawings</button>
+  <button class="tab" role="tab" data-tab="xchg" aria-selected="false">Send to suite</button>
+</nav>
+
+<style>
+.main{display:grid;grid-template-columns:400px minmax(0,1fr);height:calc(100vh - 118px);min-height:520px}
+.side{background:var(--panel);border-right:1px solid var(--line);overflow:auto;padding:14px}
+.view{position:relative;background:linear-gradient(#f7f9fc,#dde5f0)}
+#cv{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.tools{position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100% - 20px)}
+.tools .btn{box-shadow:0 1px 3px #0003}
+.tools .btn[aria-pressed=true]{background:var(--blue);color:#fff}
+.tools select{border:0;border-radius:10px;min-height:36px;padding:0 8px;font-weight:600;background:#fff;box-shadow:0 1px 3px #0003}
+.clip{position:absolute;left:10px;bottom:10px;background:#fff;border-radius:10px;padding:6px 10px;display:none;align-items:center;gap:8px;box-shadow:0 1px 3px #0003;font-size:13px;font-weight:600}
+.clip.on{display:flex}
+.legend{position:absolute;right:10px;bottom:10px;background:#fff;border-radius:10px;padding:8px 10px;font-size:13px;box-shadow:0 1px 3px #0003;display:none}
+.legend.on{display:block}
+.legend span{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.busy{position:absolute;inset:0;display:none;place-items:center;background:#e9eef6}
+.busy.on{display:grid}
+.busy div{background:#fff;border-radius:14px;padding:20px 26px;font-weight:600;box-shadow:0 4px 16px #0002;text-align:center;max-width:320px}
+.bar{height:8px;background:#e5e7eb;border-radius:9px;margin-top:10px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--blue)}
+.drawer{position:absolute;right:10px;top:10px;width:330px;max-height:calc(100% - 20px);overflow:auto;background:#fff;border-radius:12px;box-shadow:0 4px 18px #0003;padding:14px;display:none}
+.drawer.on{display:block}
+.drawer h3{font-size:17px;padding-right:36px}
+.x{position:absolute;right:8px;top:8px;width:36px;height:36px;border-radius:8px;border:0;background:#eef2f7;font-size:18px;font-weight:700}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:13px;margin:8px 0}
+.kv b{color:var(--mute);font-weight:500}
+.kv span{overflow-wrap:anywhere;text-align:right}
+details{border:1px solid var(--line);border-radius:10px;padding:6px 10px;margin:8px 0;background:#fff}
+summary{cursor:pointer;font-weight:600;min-height:28px}
+.help{background:#eef4ff;border-color:#c7d7fb}
+.help p{margin:6px 0;font-size:14px}
+@media(max-width:900px){
+ .main{display:flex;flex-direction:column;height:auto}
+ .view{height:58vh;min-height:340px;order:-1}
+ .side{border-right:0;border-top:1px solid var(--line)}
+ .drawer{position:fixed;left:0;right:0;top:auto;bottom:0;width:auto;max-height:55vh;border-radius:14px 14px 0 0;z-index:5}
+}
+</style>
+<div class="main">
+<aside class="side" id="side"></aside>
+<section class="view" id="view">
+  <canvas id="cv"></canvas>
+  <div class="tools">
+    <button class="btn s" id="fitBtn">Fit</button>
+    <button class="btn s" id="xrayBtn" aria-pressed="false">X-ray</button>
+    <button class="btn s" id="clipBtn" aria-pressed="false">Section</button>
+    <select id="colourSel" aria-label="Colour the model by"><option value="model">Model colours</option><option value="type">By element type</option><option value="prog">By progress</option></select>
+  </div>
+  <label class="clip" id="clipBox">Cut height <input type="range" id="clipR" min="0" max="1000" value="1000"> <span id="clipV"></span></label>
+  <div class="legend" id="legend"></div>
+  <div class="drawer" id="drawer"><button class="x" id="drawerX" aria-label="Close">×</button><div id="drawerBody"></div></div>
+  <div id="dv" hidden><canvas id="pc"></canvas><svg id="ov"></svg>
+    <div class="dtools"><button class="btn s" data-t="pan" aria-pressed="true">Move</button><button class="btn s" data-t="view" aria-pressed="false">View box</button><button class="btn s" data-t="cal" aria-pressed="false">Calibrate</button><button class="btn s" data-t="len" aria-pressed="false">Length</button><button class="btn s" data-t="area" aria-pressed="false">Area</button><button class="btn s" data-t="count" aria-pressed="false">Count</button><button class="btn s" id="dfit">Fit</button></div>
+    <div id="dbar" hidden><b>0</b><button class="btn s b" data-a="done">Finish</button><button class="btn s" data-a="undo">Undo point</button><button class="btn s" data-a="cancel">Cancel</button></div>
+    <div id="dempty"><div><h3>No drawing open</h3><p class="note">Open a PDF drawing set to view sheets and take off quantities.</p><button class="btn y" onclick="document.getElementById('pdfIn').click()">Open PDF drawing</button></div></div>
+  </div>
+  <div class="busy on" id="busy"><div><span id="busyT">Starting the 3D engine…</span><div class="bar"><i id="busyBar"></i></div></div></div>
+</section>
+</div>
+
+<style>
+.sec{margin-bottom:14px}
+.sec h2{font-size:18px;margin-bottom:8px}
+.search{width:100%;min-height:44px;border:2px solid var(--line);border-radius:10px;padding:8px 12px;font-size:16px}
+.tree{list-style:none;margin:8px 0 0;padding:0}
+.st{border:1px solid var(--line);border-radius:10px;margin-bottom:8px;overflow:hidden}
+.sth{display:flex;align-items:center;gap:8px;background:#f1f5fb;padding:6px 10px;font-weight:700}
+.row{display:flex;align-items:center;gap:8px;padding:5px 10px;border-top:1px solid #edf1f6;font-size:14px}
+.row .nm{flex:1;text-align:left;background:none;border:0;padding:6px 0;font-weight:500}
+.row .ct{color:var(--mute);font-variant-numeric:tabular-nums}
+.eye{width:20px;height:20px;accent-color:var(--blue)}
+.el{display:block;width:100%;text-align:left;border:0;background:#fff;padding:7px 10px 7px 38px;font-size:13px;border-top:1px solid #f1f4f8}
+.el:hover,.el.sel{background:#fff7d1}
+.sw{width:12px;height:12px;border-radius:3px;flex:none}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 6px;border-bottom:1px solid #e8edf4;text-align:left;white-space:nowrap}
+th{background:#f1f5fb;font-weight:600;position:sticky;top:0}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.click{cursor:pointer}tr.click:hover{background:#fff7d1}
+tr.tot td{font-weight:700;background:#f8fafc}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+.seg{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap}
+.chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;color:#fff}
+.big{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0}
+.big div{border-radius:12px;padding:10px;color:#fff}
+.big b{display:block;font:700 clamp(22px,4vw,30px)/1.1 "Inter Tight",sans-serif}
+.big small{font-size:12px;font-weight:600}
+.pk{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:8px}
+.pk h3{font-size:14px;display:flex;gap:8px;align-items:center;justify-content:space-between}
+.pk .g{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.pk label{font-size:12px;color:var(--mute);font-weight:600}
+.pk input[type=date],.pk input[type=text],.f{width:100%;min-height:40px;border:2px solid var(--line);border-radius:8px;padding:4px 8px;font-size:16px;background:#fff}
+.pr{display:flex;align-items:center;gap:8px;margin-top:6px}
+.pr input[type=range]{flex:1;accent-color:var(--blue)}
+.pr input[type=number]{width:74px;min-height:40px;border:2px solid var(--line);border-radius:8px;padding:4px 6px;font-size:16px;text-align:right}
+textarea{width:100%;min-height:140px;border:2px solid var(--line);border-radius:10px;padding:8px;font:13px/1.4 ui-monospace,Consolas,monospace}
+.note{font-size:13px;color:var(--mute)}
+ #dv{position:absolute;inset:0;background:#cfd6e1;overflow:hidden;touch-action:none;cursor:grab}
+#dv[hidden]{display:none}
+#pc{display:none;position:absolute;left:0;top:0;transform-origin:0 0;box-shadow:0 0 0 1px #0002}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.dtools{position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100% - 20px)}
+.dtools .btn{box-shadow:0 1px 3px #0003}.dtools .btn[aria-pressed=true]{background:var(--blue);color:#fff}
+#dbar{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:#fff;padding:8px 10px;border-radius:12px;box-shadow:0 4px 16px #0003;flex-wrap:wrap;max-width:calc(100% - 20px)}
+#dbar[hidden]{display:none}#dbar b{font:700 20px "Inter Tight",sans-serif;padding:0 6px;white-space:nowrap}
+#dempty{position:absolute;inset:0;display:grid;place-items:center}#dempty[hidden]{display:none}
+#dempty>div{background:#fff;border-radius:14px;padding:22px;text-align:center;max-width:320px;box-shadow:0 4px 16px #0002}#dempty h3{margin-bottom:6px}
+.nogl{position:absolute;inset:0;display:grid;place-items:center;padding:16px;background:#e6ecf4}.nogl>div{background:#fff;border-radius:14px;padding:20px;max-width:380px;box-shadow:0 4px 16px #0002}.nogl h3{margin-bottom:8px}
+.view.drw .nogl,.view.drw #cv,.view.drw .tools,.view.drw .legend,.view.drw .drawer,.view.drw .clip{display:none!important}
+.modal{position:fixed;inset:0;background:#0f172a99;display:none;place-items:center;z-index:20;padding:16px}.modal.on{display:grid}
+.modal .card{background:#fff;border-radius:14px;padding:18px;width:min(420px,100%);max-height:90vh;overflow:auto}
+.modal h3{font-size:18px;margin-bottom:10px}.modal label{display:block;font-size:13px;font-weight:600;color:var(--mute);margin-bottom:10px}.modal .f{margin-top:4px;color:var(--ink)}
+.modal .ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px}.modal .ck input{width:20px;height:20px;accent-color:var(--blue)}
+tr.selr{background:#fff7d1}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 16px;border-radius:10px;font-weight:600;display:none;z-index:9}
+.toast.on{display:block}
+</style>
+<div class="toast" id="toast"></div><div class="modal" id="modal"><div class="card"></div></div>
+
+<script>addEventListener('error',()=>{const b=document.getElementById('busy');if(b)b.classList.remove('on')});setTimeout(()=>{const b=document.getElementById('busy');if(b&&/Starting/.test(b.textContent))b.classList.remove('on')},15000)</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './lib/OrbitControls.js';
+import { initDrawings } from './draw.js';
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nf=(v,d=2)=>v==null||!isFinite(v)?'':v.toLocaleString('en-JM',{minimumFractionDigits:d,maximumFractionDigits:d});
+const jd=v=>v?'J$'+Math.round(v).toLocaleString('en-JM'):'';
+const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+const dnum=s=>{if(!s)return null;const[a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c).getTime()};
+const dstr=t=>{const d=new Date(t);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2200)};
+const busy=(on,txt,p)=>{$('#busy').classList.toggle('on',on);if(txt)$('#busyT').textContent=txt;$('#busyBar').style.width=((p||0)*100)+'%'};
+
+/* ---------- element type catalogue ---------- */
+const TYPES={IFCFOOTING:'Foundations',IFCPILE:'Foundations',IFCCOLUMN:'Columns',IFCBEAM:'Beams',IFCMEMBER:'Members',IFCSLAB:'Slabs',IFCROOF:'Roof',IFCWALL:'Walls',IFCWALLSTANDARDCASE:'Walls',IFCCURTAINWALL:'Curtain walls',IFCPLATE:'Plates',IFCSTAIR:'Stairs',IFCSTAIRFLIGHT:'Stairs',IFCRAMP:'Ramps',IFCRAMPFLIGHT:'Ramps',IFCRAILING:'Railings',IFCWINDOW:'Windows',IFCDOOR:'Doors',IFCCOVERING:'Coverings',IFCFURNISHINGELEMENT:'Furniture',IFCFURNITURE:'Furniture',IFCFLOWTERMINAL:'Services',IFCFLOWSEGMENT:'Services',IFCFLOWFITTING:'Services',IFCBUILDINGELEMENTPROXY:'Other elements',IFCSITE:'Site'};
+const ORDER=['Foundations','Columns','Beams','Members','Slabs','Stairs','Ramps','Walls','Curtain walls','Plates','Roof','Windows','Doors','Railings','Coverings','Services','Furniture','Other elements','Site'];
+const TCOL={Foundations:'#8b5e34',Columns:'#2563eb',Beams:'#7c3aed',Members:'#9333ea',Slabs:'#64748b',Roof:'#b91c1c',Walls:'#f97316',Windows:'#06b6d4',Doors:'#a16207',Stairs:'#db2777','Curtain walls':'#0891b2',Railings:'#4d7c0f',Coverings:'#ca8a04',Services:'#0f766e',Furniture:'#78716c','Other elements':'#6b7280',Site:'#65a30d',Plates:'#475569',Ramps:'#be185d'};
+// what each type is measured in
+const MEAS={Walls:['len','area','vol'],Slabs:['area','vol'],Roof:['area','vol'],Coverings:['area'],'Curtain walls':['area'],Plates:['area'],Columns:['len','vol'],Beams:['len','vol'],Members:['len','vol'],Foundations:['vol'],Windows:['area'],Doors:['area'],Railings:['len'],Stairs:['vol']};
+const typeLabel=t=>TYPES[t]||(t.replace(/^IFC/,'').toLowerCase().replace(/^./,c=>c.toUpperCase())+'s');
+
+/* ---------- 3D setup ---------- */
+const cv=$('#cv'),view=$('#view');
+let renderer=null;
+try{renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2))}
+catch(e){renderer={setSize(){},render(){},clippingPlanes:[],noGL:true};
+  const n=document.createElement('div');n.className='nogl';n.innerHTML='<div><h3>3D view could not start on this device</h3><p class="note">This browser has 3D graphics (WebGL) turned off or blocked. Quantities, 4D progress, Drawings and Send to suite all still work. To see the 3D model, open the link in Chrome or Edge, or turn on hardware acceleration in the browser settings.</p></div>';view.appendChild(n)}
+renderer.localClippingEnabled=false;
+const scene=new THREE.Scene();scene.background=new THREE.Color('#e6ecf4');
+const camera=new THREE.PerspectiveCamera(45,1,0.1,5000);
+camera.position.set(30,22,30);
+const controls=new OrbitControls(camera,cv);controls.enableDamping=true;
+scene.add(new THREE.HemisphereLight(0xffffff,0x8899aa,1.6));
+const sun=new THREE.DirectionalLight(0xffffff,1.6);sun.position.set(40,80,30);scene.add(sun);
+const grid=new THREE.GridHelper(200,100,0xb6c2d4,0xcfd8e6);scene.add(grid);
+const root=new THREE.Group();scene.add(root);
+const clipPlane=new THREE.Plane(new THREE.Vector3(0,-1,0),1e6);
+const resize=()=>{const w=view.clientWidth,h=view.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()};
+const ro=new ResizeObserver(resize);ro.observe(view);
+(function loop(){requestAnimationFrame(loop);controls.update();renderer.render(scene,camera)})();
+
+/* ---------- materials ---------- */
+const matCache=new Map();
+const mat=(hex,op=1)=>{const k=hex+'|'+op;if(!matCache.has(k)){const m=new THREE.MeshStandardMaterial({color:hex,roughness:.75,metalness:.02,transparent:op<1,opacity:op,depthWrite:op>=.6,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});matCache.set(k,m)}return matCache.get(k)};
+const ST={none:{c:'#c3cad5',t:'Not started'},prog:{c:'#f59e0b',t:'In progress'},done:{c:'#16a34a',t:'Complete'},late:{c:'#dc2626',t:'Behind plan'}};
+
+/* ---------- state ---------- */
+let M=null; // {name,key,kind,els:[],ifc,mid,unit}
+let pk={};  // package key -> {key,storey,type,ids,pct,start,finish,value}
+let sel=new Set(),hidden=new Set(),expanded=new Set(),tab='model',search='',statusDate=today(),hideFuture=false,qtyByStorey=true;
+const S=JSON.parse((()=>{try{return localStorage.getItem('ks:ui')}catch(e){return null}})()||'{}');
+
+const save=()=>{if(!M)return;try{const o={};for(const p of Object.values(pk))o[p.key]={pct:p.pct,start:p.start,finish:p.finish,value:p.value};localStorage.setItem('ks:'+M.key,JSON.stringify({pk:o,statusDate}))}catch(e){}};
+const restore=()=>{try{const o=JSON.parse(localStorage.getItem('ks:'+M.key)||'null');if(!o)return false;for(const[k,v]of Object.entries(o.pk||{}))if(pk[k])Object.assign(pk[k],v);if(o.statusDate)statusDate=o.statusDate;return true}catch(e){return false}};
+
+/* ---------- geometry measuring ---------- */
+function measure(geo){
+  const p=geo.attributes.position.array,ix=geo.index?geo.index.array:null,n=ix?ix.length:p.length/3;
+  let vol=0,up=0,side=0;const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3(),ab=new THREE.Vector3(),ac=new THREE.Vector3();
+  for(let i=0;i<n;i+=3){const i0=ix?ix[i]:i,i1=ix?ix[i+1]:i+1,i2=ix?ix[i+2]:i+2;
+    a.fromArray(p,i0*3);b.fromArray(p,i1*3);c.fromArray(p,i2*3);
+    vol+=a.dot(ab.copy(b).cross(c))/6;
+    ab.subVectors(b,a);ac.subVectors(c,a);ab.cross(ac);const ar=ab.length()/2;if(!ar)continue;const ny=ab.y/(ar*2);
+    if(ny>.7)up+=ar;else if(Math.abs(ny)<.3)side+=ar;}
+  geo.computeBoundingBox();const bb=geo.boundingBox,dx=bb.max.x-bb.min.x,dy=bb.max.y-bb.min.y,dz=bb.max.z-bb.min.z;
+  return{vol:Math.abs(vol),up,side,dx,dy,dz};
+}
+function quantities(type,g,qto){
+  const T=typeLabel(type),q={count:1,len:0,area:0,vol:0,src:'Measured'};const hz=Math.max(g.dx,g.dz);
+  if(T==='Walls'){q.len=g.dy>0?Math.max(hz,(g.side/2)/g.dy*0.98):hz;q.area=g.side/2;q.vol=g.vol}
+  else if(['Slabs','Roof','Coverings','Plates'].includes(T)){q.area=g.up;q.vol=g.vol}
+  else if(T==='Columns'){q.len=g.dy;q.vol=g.vol}
+  else if(['Beams','Members','Railings'].includes(T)){q.len=Math.max(g.dx,g.dy,g.dz);q.vol=g.vol}
+  else if(['Windows','Doors','Curtain walls'].includes(T)){q.area=hz*g.dy}
+  else{q.vol=g.vol;q.len=Math.max(g.dx,g.dy,g.dz)}
+  if(qto){const pick=(...k)=>{for(const x of k)if(qto[x]>0)return qto[x];return 0};let used=false;
+    const L=pick('Length'),A=T==='Walls'?pick('NetSideArea','GrossSideArea'):['Windows','Doors'].includes(T)?(pick('Area')||pick('Width')*pick('Height')):pick('NetArea','GrossArea','Area','NetSideArea'),V=pick('NetVolume','GrossVolume');
+    const ok=(v,m)=>v>0&&(!m||(v/m>.2&&v/m<5));
+    if(ok(L,q.len)){q.len=L;used=true}if(ok(A,q.area)){q.area=A;used=true}if(ok(V,q.vol)){q.vol=V;used=true}
+    if(used)q.src='IFC quantities';}
+  return q;
+}
+
+/* ---------- scene build ---------- */
+function clearModel(){for(const e of M?.els||[]){e.mesh.geometry.dispose()}root.clear();sel.clear();hidden.clear();expanded.clear();pk={};if(M?.ifc){try{M.ifc.CloseModel(M.mid)}catch(e){}}M=null;$('#drawer').classList.remove('on')}
+function addElement(o){ // o:{id,gid,type,name,storey,elev,geo,color,opacity,psets,qto}
+  const g=measure(o.geo);const mesh=new THREE.Mesh(o.geo,mat(o.color,o.opacity??1));mesh.userData.eid=M.els.length;
+  const e={...o,i:M.els.length,T:typeLabel(o.type),mesh,q:quantities(o.type,g,o.qto)};delete e.geo;M.els.push(e);root.add(mesh);return e;
+}
+function finishModel(){
+  for(const e of M.els){if(e.T==='Site')continue;const k=e.storey+' · '+e.T;(pk[k]||(pk[k]={key:k,storey:e.storey,elev:e.elev??0,type:e.T,ids:[],pct:0,start:'',finish:'',value:0})).ids.push(e.i);e.pk=k}
+  M.storeys=[...new Set(M.els.map(e=>e.storey))].sort((a,b)=>(stElev(a)-stElev(b)));
+  const had=restore();
+  $('#modelName').textContent=M.name+' · '+M.els.length.toLocaleString()+' elements';
+  const bb=new THREE.Box3().setFromObject(root);M.bb=bb;grid.position.y=bb.min.y-0.01;
+  fit();applyLook();render();busy(false);return had;
+}
+const stElev=s=>{const e=M.els.find(x=>x.storey===s);return e?.elev??0};
+function fit(objs){const bb=new THREE.Box3();if(objs&&objs.length)objs.forEach(o=>bb.expandByObject(o));else bb.setFromObject(root);if(bb.isEmpty())return;
+  const c=bb.getCenter(new THREE.Vector3()),s=bb.getSize(new THREE.Vector3()).length()||10;controls.target.copy(c);
+  const dir=camera.position.clone().sub(controls.target).normalize();if(!isFinite(dir.x))dir.set(1,.7,1).normalize();
+  camera.position.copy(c).addScaledVector(dir,s*1.25);camera.near=s/500;camera.far=s*50;camera.updateProjectionMatrix()}
+
+/* ---------- progress maths ---------- */
+function planned(p,at){const s=dnum(p.start),f=dnum(p.finish),d=dnum(at);if(s==null||f==null||d==null)return null;if(d<=s)return 0;if(d>=f||f<=s)return 100;return(d-s)/(f-s)*100}
+function status(p){const pl=planned(p,statusDate);if(pl!=null&&pl-p.pct>10)return'late';return p.pct>=100?'done':p.pct>0?'prog':'none'}
+function overall(){const ps=Object.values(pk);if(!ps.length)return{a:0,p:null,basis:'packages'};const useV=ps.some(p=>p.value>0);let W=0,A=0,P=0,pc=0;
+  for(const p of ps){const w=useV?(p.value||0):1;W+=w;A+=w*p.pct;const pl=planned(p,statusDate);if(pl!=null){P+=w*pl;pc++}}
+  return{a:W?A/W:0,p:pc&&W?P/W:null,basis:useV?'contract value':'equal weight per package'}}
+
+/* ---------- colouring ---------- */
+function applyLook(){if(!M)return;const mode=$('#colourSel').value,xr=$('#xrayBtn').getAttribute('aria-pressed')==='true';
+  for(const e of M.els){const m=e.mesh;m.visible=!hidden.has(e.storey+'|'+e.T);let c=e.color,op=e.opacity??1;
+    const p=pk[e.pk];
+    if(mode==='type')c=TCOL[e.T]||'#6b7280';
+    if(mode==='prog'&&p)c=ST[status(p)].c;
+    if(hideFuture&&p){const pl=planned(p,statusDate);if(pl===0&&p.pct===0)op=.07}
+    if(xr&&!sel.has(e.i))op=Math.min(op,.18);
+    if(sel.has(e.i)){c='#facc15';op=1}
+    m.material=mat(c,op);m.renderOrder=op<1?2:0;}
+  const lg=$('#legend');
+  if(mode==='prog'){lg.innerHTML=Object.values(ST).map(s=>`<div><span style="background:${s.c}"></span>${s.t}</div>`).join('')+`<div class="note">Status date ${esc(statusDate)}</div>`;lg.classList.add('on')}
+  else if(mode==='type'){const ts=[...new Set(M.els.map(e=>e.T))];lg.innerHTML=ts.map(t=>`<div><span style="background:${TCOL[t]||'#6b7280'}"></span>${esc(t)}</div>`).join('');lg.classList.add('on')}
+  else lg.classList.remove('on');
+}
+
+/* ---------- selection & properties ---------- */
+function select(ids,zoom){sel=new Set(ids);applyLook();if(zoom&&ids.length)fit(ids.map(i=>M.els[i].mesh));showProps();if(tab==='model')render()}
+async function showProps(){const d=$('#drawer'),b=$('#drawerBody');if(!sel.size){d.classList.remove('on');return}d.classList.add('on');
+  const ids=[...sel];
+  if(ids.length>1){const sum=k=>ids.reduce((s,i)=>s+(M.els[i].q[k]||0),0);const t=[...new Set(ids.map(i=>M.els[i].T))];
+    b.innerHTML=`<h3>${ids.length} elements selected</h3><div class="kv"><b>Types</b><span>${esc(t.join(', '))}</span><b>Length</b><span>${nf(sum('len'))} m</span><b>Area</b><span>${nf(sum('area'))} m²</span><b>Volume</b><span>${nf(sum('vol'))} m³</span></div><button class="btn s" id="isoBtn">Show only these</button>`;
+    $('#isoBtn').onclick=()=>isolate(ids);return}
+  const e=M.els[ids[0]],p=pk[e.pk];const st=p?status(p):'none';
+  b.innerHTML=`<h3>${esc(e.name||e.T)}</h3><div class="kv"><b>Type</b><span>${esc(e.type.replace(/^IFC/,'Ifc'))}</span><b>Storey</b><span>${esc(e.storey)}</span>${e.gid?`<b>GlobalId</b><span>${esc(e.gid)}</span>`:''}</div>
+  <details open><summary>Quantities <span class="note">(${esc(e.q.src)})</span></summary><div class="kv">${(MEAS[e.T]||['vol']).map(k=>`<b>${{len:'Length',area:'Area',vol:'Volume'}[k]}</b><span>${nf(e.q[k])} ${{len:'m',area:'m²',vol:'m³'}[k]}</span>`).join('')}</div></details>
+  ${p?`<details open><summary>Progress</summary><div class="kv"><b>Package</b><span>${esc(p.key)}</span><b>Complete</b><span>${nf(p.pct,0)}%</span><b>Status</b><span><span class="chip" style="background:${ST[st].c}">${ST[st].t}</span></span></div><button class="btn s b" id="goPk">Update progress</button></details>`:''}
+  ${e.src?`<div class="seg">${e.src.list==='openings'?`<button class="btn s b" id="swapO">Make it a ${e.T==='Doors'?'window':'door'}</button>`:''}<button class="btn s" id="delE">${e.src.list==='slab'?'Remove floor and roof slab':'Remove this '+(e.src.list==='openings'?'opening':'element')}</button></div>`:''}
+  <div id="psets"><p class="note">Reading properties…</p></div>`;
+  if(e.src){const s=e.src,r=DR.traces()[s.tk]?.r;$('#delE').onclick=()=>{DR.editTrace(s.tk,s.list,s.i,{del:true});toast('Removed')};
+    if($('#swapO'))$('#swapO').onclick=()=>{DR.editTrace(s.tk,'openings',s.i,{kind:r.openings[s.i].kind==='door'?'window':'door'})}}
+  if(p)$('#goPk').onclick=()=>{setTab('prog');setTimeout(()=>document.getElementById('pk-'+cssId(p.key))?.scrollIntoView({block:'center'}),50)};
+  $('#psets').innerHTML=(await getPsets(e)).map(s=>`<details><summary>${esc(s.name)}</summary><div class="kv">${s.props.map(([k,v])=>`<b>${esc(k)}</b><span>${esc(v)}</span>`).join('')||'<span class="note">No values</span>'}</div></details>`).join('')||'<p class="note">No property sets on this element.</p>';
+}
+const cssId=s=>s.replace(/[^a-z0-9]+/gi,'-');
+function isolate(ids){const keep=new Set(ids.map(i=>M.els[i].storey+'|'+M.els[i].T));hidden=new Set();for(const e of M.els){const k=e.storey+'|'+e.T;if(!keep.has(k))hidden.add(k)}applyLook();render()}
+async function getPsets(e){
+  if(e.psets)return e.psets;if(!M.ifc)return[];const out=[];
+  for(const id of e.defs||[]){try{const d=M.ifc.GetLine(M.mid,id,true);const name=d.Name?.value||'Properties';const props=[];
+    for(const h of d.HasProperties||[])props.push([h.Name?.value,fmtVal(h.NominalValue?.value)]);
+    for(const q of d.Quantities||[]){const v=q.LengthValue??q.AreaValue??q.VolumeValue??q.CountValue??q.WeightValue;props.push([q.Name?.value,fmtVal(v?.value)])}
+    out.push({name,props})}catch(err){}}
+  e.psets=out;return out;
+}
+const fmtVal=v=>typeof v==='number'?(Number.isInteger(v)?v:nf(v,3)):v===true||v==='T'?'Yes':v===false||v==='F'?'No':v??'';
+
+// picking
+let down=null;
+cv.addEventListener('pointerdown',ev=>{down=[ev.clientX,ev.clientY]});
+cv.addEventListener('pointerup',ev=>{if(!down||!M)return;if(Math.hypot(ev.clientX-down[0],ev.clientY-down[1])>5)return;
+  const r=cv.getBoundingClientRect(),v=new THREE.Vector2((ev.clientX-r.left)/r.width*2-1,-(ev.clientY-r.top)/r.height*2+1);
+  const rc=new THREE.Raycaster();rc.setFromCamera(v,camera);
+  const hits=rc.intersectObjects(root.children.filter(m=>m.visible&&m.material.opacity>.3),false).filter(h=>!renderer.clippingPlanes.length||h.point.y<=clipPlane.constant);
+  const h=hits[0];if(!h){select([]);return}const i=h.object.userData.eid;
+  if(ev.shiftKey||ev.ctrlKey){const s=new Set(sel);s.has(i)?s.delete(i):s.add(i);select([...s])}else select([i]);
+});
+$('#drawerX').onclick=()=>select([]);
+
+/* ---------- toolbar ---------- */
+$('#fitBtn').onclick=()=>fit();
+$('#xrayBtn').onclick=e=>{const b=e.currentTarget;b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')!=='true');applyLook()};
+$('#colourSel').onchange=applyLook;
+$('#clipBtn').onclick=e=>{const b=e.currentTarget,on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on);$('#clipBox').classList.toggle('on',on);renderer.clippingPlanes=on?[clipPlane]:[];setClip()};
+const setClip=()=>{if(!M?.bb)return;const t=$('#clipR').value/1000,y=M.bb.min.y+(M.bb.max.y-M.bb.min.y+0.01)*t;clipPlane.constant=y;$('#clipV').textContent=nf(y-M.bb.min.y,1)+' m'};
+$('#clipR').oninput=setClip;
+
+/* ---------- panels ---------- */
+function setTab(t){tab=t;document.querySelectorAll('.tab').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===t));view.classList.toggle('drw',t==='draw');t==='draw'?DR.show():DR.hide();
+  if(t==='prog'&&$('#colourSel').value!=='prog'){$('#colourSel').value='prog';applyLook()}render()}
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+function render(){const s=$('#side');if(!M){s.innerHTML='<p class="note">No model open.</p>';return}
+  if(tab==='draw'){s.innerHTML=DR.panel();DR.bind();return}
+  s.innerHTML=tab==='model'?modelPanel():tab==='qty'?qtyPanel():tab==='prog'?progPanel():xchgPanel();bind[tab]?.()}
+
+const groups=()=>{const g={};for(const e of M.els){(g[e.storey]||(g[e.storey]={}));(g[e.storey][e.T]||(g[e.storey][e.T]=[])).push(e)}return g};
+function modelPanel(){
+  const q=search.trim().toLowerCase();
+  let h=`<div class="sec"><input class="search" id="srch" placeholder="Search name, type or GlobalId" value="${esc(search)}"></div>`;
+  if(q){const r=M.els.filter(e=>(e.name+' '+e.T+' '+e.type+' '+(e.gid||'')).toLowerCase().includes(q)).slice(0,150);
+    return h+`<p class="note">${r.length} found${r.length===150?' (first 150)':''}</p>`+r.map(e=>`<button class="el${sel.has(e.i)?' sel':''}" data-e="${e.i}" style="padding-left:10px">${esc(e.name||e.T)} <span class="note">· ${esc(e.T)} · ${esc(e.storey)}</span></button>`).join('')}
+  const g=groups();
+  h+=`<div class="sec"><h2>Storeys and elements</h2><details class="help"><summary>How to use the model</summary><p>Drag to orbit, right-drag or two fingers to pan, scroll or pinch to zoom. Click an element to read its properties; Shift-click adds to the selection.</p><p>Untick a box to hide that group. Click a group name to list its elements, then click one to zoom to it.</p></details>`;
+  for(const st of M.storeys){const ts=g[st]||{};const allVis=Object.keys(ts).every(t=>!hidden.has(st+'|'+t));
+    h+=`<div class="st"><div class="sth"><input type="checkbox" class="eye" data-st="${esc(st)}" ${allVis?'checked':''} aria-label="Show ${esc(st)}">${esc(st)}</div>`;
+    for(const t of ORDER.concat(Object.keys(ts).filter(x=>!ORDER.includes(x))).filter(t=>ts[t])){const k=st+'|'+t,arr=ts[t];
+      h+=`<div class="row"><input type="checkbox" class="eye" data-k="${esc(k)}" ${hidden.has(k)?'':'checked'} aria-label="Show ${esc(t)}"><span class="sw" style="background:${TCOL[t]||'#6b7280'}"></span><button class="nm" data-x="${esc(k)}">${esc(t)}</button><span class="ct">${arr.length}</span></div>`;
+      if(expanded.has(k))h+=arr.slice(0,300).map(e=>`<button class="el${sel.has(e.i)?' sel':''}" data-e="${e.i}">${esc(e.name||e.T)}</button>`).join('')+(arr.length>300?`<p class="note" style="padding-left:38px">…${arr.length-300} more</p>`:'');}
+    h+='</div>'}
+  return h+`<button class="btn s" id="showAll">Show everything</button></div>`;
+}
+const bind={
+ model(){const s=$('#srch');s.oninput=()=>{search=s.value;const pos=s.selectionStart;render();const n=$('#srch');n.focus();n.setSelectionRange(pos,pos)};
+  document.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>select([+b.dataset.e],true));
+  document.querySelectorAll('[data-x]').forEach(b=>b.onclick=()=>{const k=b.dataset.x;expanded.has(k)?expanded.delete(k):expanded.add(k);render()});
+  document.querySelectorAll('[data-k]').forEach(c=>c.onchange=()=>{c.checked?hidden.delete(c.dataset.k):hidden.add(c.dataset.k);applyLook();render()});
+  document.querySelectorAll('[data-st]').forEach(c=>c.onchange=()=>{const st=c.dataset.st;for(const t of Object.keys(groups()[st]||{}))c.checked?hidden.delete(st+'|'+t):hidden.add(st+'|'+t);applyLook();render()});
+  $('#showAll').onclick=()=>{hidden.clear();applyLook();render()}},
+ qty(){document.querySelectorAll('[data-by]').forEach(b=>b.onclick=()=>{qtyByStorey=b.dataset.by==='1';render()});
+  document.querySelectorAll('tr[data-ids]').forEach(r=>r.onclick=()=>select(r.dataset.ids.split(',').map(Number),true))},
+ prog(){const sd=$('#sd'),sr=$('#sr');
+  const setD=v=>{statusDate=v;save();applyLook();refreshProg()};
+  sd.onchange=()=>{setD(sd.value);render()};
+  sr.oninput=()=>{const r=range();const v=dstr(r[0]+(r[1]-r[0])*sr.value/1000);sd.value=v;setD(v)};
+  $('#hf').onchange=e=>{hideFuture=e.target.checked;applyLook()};
+  $('#auto').onclick=()=>{autoDates($('#ps').value||today());save();applyLook();render();toast('Dates filled in — adjust any package')};
+  $('#clr').onclick=()=>{for(const p of Object.values(pk))p.pct=0;save();applyLook();render()};
+  document.querySelectorAll('.pk[data-k]').forEach(c=>{const p=pk[c.dataset.k];
+    const upd=v=>{p.pct=Math.max(0,Math.min(100,+v||0));c.querySelector('[type=range]').value=p.pct;c.querySelector('[type=number]').value=p.pct;save();applyLook();refreshProg()};
+    c.querySelector('[type=range]').oninput=e=>upd(e.target.value);c.querySelector('[type=number]').onchange=e=>upd(e.target.value);
+    c.querySelector('.s1').onchange=e=>{p.start=e.target.value;save();applyLook();refreshProg()};
+    c.querySelector('.f1').onchange=e=>{p.finish=e.target.value;save();applyLook();refreshProg()};
+    c.querySelector('.v1').onchange=e=>{p.value=+String(e.target.value).replace(/[^0-9.]/g,'')||0;e.target.value=jd(p.value);save();refreshProg()};
+    c.querySelector('.sh').onclick=()=>select(p.ids,true)})},
+ xchg(){$('#cq').onclick=()=>copy(qtyCSV(),'Quantities copied — paste into TALLYMARK or Excel');
+  $('#cp').onclick=()=>copy(progCSV(),'Progress copied — paste into PROMETHEUS or Excel');
+  $('#imp').onclick=()=>{const n=importCSV($('#impT').value);save();applyLook();toast(n?`Updated ${n} packages`:'No matching packages found')}}
+};
+
+/* ---------- quantities ---------- */
+function qtyRows(){const rows={};for(const e of M.els){if(e.T==='Site')continue;const k=(qtyByStorey?e.storey+'|':'All|')+e.T;
+  const r=rows[k]||(rows[k]={storey:qtyByStorey?e.storey:'Whole building',type:e.T,count:0,len:0,area:0,vol:0,ids:[],src:new Set()});
+  r.count++;r.len+=e.q.len;r.area+=e.q.area;r.vol+=e.q.vol;r.ids.push(e.i);r.src.add(e.q.src)}
+  return Object.values(rows).sort((a,b)=>(qtyByStorey?stElev(a.storey)-stElev(b.storey):0)||ORDER.indexOf(a.type)-ORDER.indexOf(b.type))}
+const show=(r,k)=>(MEAS[r.type]||['vol']).includes(k)?nf(r[k]):'';
+function qtyPanel(){const rows=qtyRows();const T={};for(const r of rows){const t=T[r.type]||(T[r.type]={type:r.type,count:0,len:0,area:0,vol:0});t.count+=r.count;t.len+=r.len;t.area+=r.area;t.vol+=r.vol}
+  return `<div class="sec"><h2>Quantities from the model</h2>
+  <details class="help"><summary>Where these numbers come from</summary><p>Where the IFC file carries its own quantity sets (Qto), those are used. Otherwise KEYSTONE measures the 3D geometry: walls by length, one-face area and volume; slabs and roofs by top area and volume; columns and beams by length and volume; doors and windows by count and opening area.</p><p>Measured walls include any openings the model has not cut out. Check key figures against the drawings before pricing.</p><p>Click a row to highlight those elements in the model.</p></details>
+  <div class="seg"><button class="btn s ${qtyByStorey?'b':''}" data-by="1">By storey</button><button class="btn s ${qtyByStorey?'':'b'}" data-by="0">Whole building</button></div>
+  <div class="scroll"><table><thead><tr><th>Storey</th><th>Element</th><th class="n">No.</th><th class="n">Length m</th><th class="n">Area m²</th><th class="n">Volume m³</th></tr></thead><tbody>
+  ${rows.map(r=>`<tr class="click" data-ids="${r.ids.join(',')}"><td>${esc(r.storey)}</td><td><span class="sw" style="display:inline-block;background:${TCOL[r.type]||'#6b7280'}"></span> ${esc(r.type)}</td><td class="n">${r.count}</td><td class="n">${show(r,'len')}</td><td class="n">${show(r,'area')}</td><td class="n">${show(r,'vol')}</td></tr>`).join('')}
+  </tbody></table></div>
+  ${qtyByStorey?`<h2 style="margin-top:14px;font-size:16px">Totals by element</h2><div class="scroll"><table><thead><tr><th>Element</th><th class="n">No.</th><th class="n">Length m</th><th class="n">Area m²</th><th class="n">Volume m³</th></tr></thead><tbody>${Object.values(T).sort((a,b)=>ORDER.indexOf(a.type)-ORDER.indexOf(b.type)).map(r=>`<tr class="tot"><td>${esc(r.type)}</td><td class="n">${r.count}</td><td class="n">${show(r,'len')}</td><td class="n">${show(r,'area')}</td><td class="n">${show(r,'vol')}</td></tr>`).join('')}</tbody></table></div>`:''}
+  <p class="note">Sources used: ${esc([...new Set(rows.flatMap(r=>[...r.src]))].join(', '))}</p>${drawQty()}</div>`}
+function drawQty(){const r=DR.rows();if(!r.length)return `<h2 style="margin-top:14px;font-size:16px">From drawings</h2><p class="note">Measure on a PDF in the Drawings tab and the take-off appears here.</p>`;
+  return `<h2 style="margin-top:14px;font-size:16px">From drawings <span class="note">· ${esc(DR.file())}</span></h2><div class="scroll"><table><thead><tr><th>Storey / area</th><th>Element</th><th class="n">Items</th><th class="n">Quantity</th></tr></thead><tbody>${r.map(x=>`<tr><td>${esc(x.storey)}</td><td>${esc(x.element)}</td><td class="n">${x.items}</td><td class="n">${nf(x.qty,x.type==='count'?0:2)} ${esc(x.unit)}</td></tr>`).join('')}</tbody></table></div><p class="note">Deductions are already taken off.</p>`}
+
+/* ---------- 4D progress ---------- */
+const range=()=>{let a=Infinity,b=-Infinity;for(const p of Object.values(pk)){const s=dnum(p.start),f=dnum(p.finish);if(s!=null)a=Math.min(a,s);if(f!=null)b=Math.max(b,f)}if(!isFinite(a)){a=Date.now()-864e5*90;b=Date.now()+864e5*90}return[a,b]};
+const pkList=()=>Object.values(pk).sort((a,b)=>a.elev-b.elev||ORDER.indexOf(a.type)-ORDER.indexOf(b.type));
+function progPanel(){const o=overall(),r=range(),sv=Math.max(0,Math.min(1000,(dnum(statusDate)-r[0])/(r[1]-r[0])*1000||0));
+  return `<div class="sec"><h2>4D site progress</h2>
+  <details class="help"><summary>How 4D progress works</summary><p>The model is split into work packages: one per storey and element type. Enter the % complete for each package from your site walk, and its planned start and finish from the contractor's programme.</p><p>Move the status date to play the programme through time. Packages more than 10 points behind where the programme says they should be turn red.</p><p>Overall % is weighted by the J$ value you give each package; with no values entered, each package counts equally.</p></details>
+  <div id="sum">${sumHTML(o)}</div>
+  <label class="pk" style="display:block"><b>Status date</b><input type="date" id="sd" class="f" value="${esc(statusDate)}"><input type="range" id="sr" min="0" max="1000" value="${sv}" style="width:100%;accent-color:#1d4ed8;margin-top:8px" aria-label="Play programme through time"><span class="note">${dstr(r[0])} → ${dstr(r[1])}</span></label>
+  <label class="row" style="border:0;padding-left:0"><input type="checkbox" class="eye" id="hf" ${hideFuture?'checked':''}> Fade work not yet due at the status date</label>
+  <details><summary>Fill in planned dates automatically</summary><p class="note">Sequences packages floor by floor in build order (foundations, frame, slabs, walls, roof, openings), two weeks each with overlap. Use it as a starting point, then match the contractor's programme.</p><label class="note">Project start <input type="date" id="ps" class="f" value="${esc(dstr(range()[0]))}"></label><div class="seg"><button class="btn s b" id="auto">Fill dates</button><button class="btn s" id="clr">Reset all % to 0</button></div></details>
+  ${pkList().map(p=>{const st=status(p),pl=planned(p,statusDate);return `<div class="pk" id="pk-${cssId(p.key)}" data-k="${esc(p.key)}"><h3><span>${esc(p.key)} <span class="note">· ${p.ids.length}</span></span><span class="chip" style="background:${ST[st].c}">${ST[st].t}</span></h3>
+   <div class="pr"><input type="range" min="0" max="100" value="${p.pct}" aria-label="% complete"><input type="number" min="0" max="100" value="${p.pct}" aria-label="% complete">%</div>
+   <div class="note pl">${pl==null?'No planned dates yet':'Planned by status date: '+nf(pl,0)+'%'}</div>
+   <div class="g"><label>Planned start<input type="date" class="s1" value="${esc(p.start)}"></label><label>Planned finish<input type="date" class="f1" value="${esc(p.finish)}"></label></div>
+   <div class="g"><label>Value (optional)<input type="text" inputmode="decimal" class="v1" value="${esc(jd(p.value))}" placeholder="J$0"></label><label>&nbsp;<button class="btn s b sh" style="width:100%">Show in model</button></label></div></div>`}).join('')}</div>`}
+function sumHTML(o){const v=o.p==null?null:o.a-o.p;return `<div class="big"><div style="background:#1d4ed8"><small>Work done</small><b>${nf(o.a,1)}%</b></div><div style="background:#4b5563"><small>Planned</small><b>${o.p==null?'—':nf(o.p,1)+'%'}</b></div><div style="background:${v==null?'#9ca3af':v<-5?'#dc2626':v<0?'#d97706':'#16a34a'}"><small>Ahead / behind</small><b>${v==null?'—':(v>0?'+':'')+nf(v,1)}</b></div></div><p class="note">Weighted by ${esc(o.basis)}.</p>`}
+function refreshProg(){if(tab!=='prog')return;$('#sum').innerHTML=sumHTML(overall());document.querySelectorAll('.pk[data-k]').forEach(c=>{const p=pk[c.dataset.k];if(!p)return;const st=status(p),pl=planned(p,statusDate),ch=c.querySelector('.chip');ch.style.background=ST[st].c;ch.textContent=ST[st].t;c.querySelector('.pl').textContent=pl==null?'No planned dates yet':'Planned by status date: '+nf(pl,0)+'%'});
+  if($('#colourSel').value==='prog')applyLook()}
+function autoDates(start){let cur=dnum(start);const DAY=864e5;for(const p of pkList()){p.start=dstr(cur);p.finish=dstr(cur+14*DAY);cur+=7*DAY}}
+
+/* ---------- exchange ---------- */
+const csvCell=v=>{v=String(v??'');return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+const csv=rows=>rows.map(r=>r.map(csvCell).join(',')).join('\n');
+function qtyCSV(){const keep=qtyByStorey;qtyByStorey=true;const rows=qtyRows();qtyByStorey=keep;const out=[['Storey','Element','Unit','Quantity','Count','Source']];
+  const U={len:'m',area:'m2',vol:'m3'};for(const r of rows){const ms=MEAS[r.type]||['vol'];out.push([r.storey,r.type,'nr',r.count,r.count,[...r.src].join('/')]);for(const k of ms)out.push([r.storey,r.type,U[k],r[k].toFixed(2),r.count,[...r.src].join('/')])}
+  for(const x of DR.rows())out.push([x.storey,x.element,{m:'m','m²':'m2',nr:'nr'}[x.unit],x.qty.toFixed(x.type==='count'?0:2),x.items,'Drawing: '+DR.file()]);
+  return csv(out)}
+function progCSV(){const out=[['Package','Storey','Element','Elements','% complete','Planned start','Planned finish','Planned % at status date','Status','Value J$','Status date']];
+  for(const p of pkList()){const pl=planned(p,statusDate);out.push([p.key,p.storey,p.type,p.ids.length,p.pct,p.start,p.finish,pl==null?'':pl.toFixed(0),ST[status(p)].t,p.value||'',statusDate])}return csv(out)}
+function parseCSV(t){const rows=[];let r=[],c='',q=false;for(let i=0;i<t.length;i++){const ch=t[i];if(q){if(ch=='"'){if(t[i+1]=='"'){c+='"';i++}else q=false}else c+=ch}else if(ch=='"')q=true;else if(ch==','||ch=='\t'){r.push(c);c=''}else if(ch=='\n'||ch=='\r'){if(ch=='\r'&&t[i+1]=='\n')i++;r.push(c);rows.push(r);r=[];c=''}else c+=ch}if(c||r.length){r.push(c);rows.push(r)}return rows}
+function importCSV(t){const rows=parseCSV(t.trim());if(rows.length<2)return 0;const h=rows[0].map(x=>x.trim().toLowerCase());const ci=n=>h.findIndex(x=>x.startsWith(n));
+  const iK=ci('package'),iP=ci('% complete'),iS=ci('planned start'),iF=ci('planned finish'),iV=ci('value');let n=0;if(iK<0)return 0;
+  for(const r of rows.slice(1)){const p=pk[(r[iK]||'').trim()];if(!p)continue;if(iP>=0&&r[iP]!=='')p.pct=Math.max(0,Math.min(100,+r[iP]||0));if(iS>=0&&/^\d{4}-\d\d-\d\d$/.test(r[iS]))p.start=r[iS];if(iF>=0&&/^\d{4}-\d\d-\d\d$/.test(r[iF]))p.finish=r[iF];if(iV>=0&&r[iV])p.value=+String(r[iV]).replace(/[^0-9.]/g,'')||0;n++}return n}
+async function copy(t,msg){try{await navigator.clipboard.writeText(t);toast(msg)}catch(e){const a=$('#prev');a.value=t;a.focus();a.select();toast('Select all and copy from the box')}}
+function xchgPanel(){return `<div class="sec"><h2>Send to TALLYMARK and PROMETHEUS</h2>
+  <details class="help"><summary>How the suite link works</summary><p>Quantities go to TALLYMARK to be priced: one row per storey and element, with count, length, area and volume as separate lines.</p><p>Progress goes to PROMETHEUS: one row per work package with % complete, planned dates and status at the status date.</p><p>Both copy as CSV, so they also paste straight into Excel. To bring site progress back in, paste a progress CSV below.</p></details>
+  <div class="seg"><button class="btn y" id="cq">Copy quantities for TALLYMARK</button><button class="btn b" id="cp">Copy progress for PROMETHEUS</button></div>
+  <textarea id="prev" readonly aria-label="Preview">${esc(qtyCSV())}</textarea>
+  <h2 style="margin-top:14px;font-size:16px">Bring progress back in</h2><p class="note">Paste a progress CSV with a Package column (the same layout as the copy above).</p>
+  <textarea id="impT" placeholder="Package,% complete,Planned start,Planned finish"></textarea><button class="btn s b" id="imp">Apply progress</button></div>`}
+
+/* ---------- demo building ---------- */
+function loadDemo(){clearModel();M={name:'Demo — two-storey classroom block (sample)',key:'demo-v1',kind:'demo',els:[]};
+  const W=24,D=9,H=3.2,box=(sx,sy,sz,x,y,z)=>{const g=new THREE.BoxGeometry(sx,sy,sz);g.translate(x,y,z);return g};
+  let n=1;const add=(type,name,storey,elev,geo,color,ps,op)=>addElement({id:n,gid:'DEMO'+String(n++).padStart(5,'0'),type,name,storey,elev,geo,color,opacity:op,psets:ps});
+  const fl=[['Ground Floor',0],['First Floor',H]];const xs=[0,4,8,12,16,20,24],zs=[0,D];
+  xs.forEach(x=>zs.forEach(z=>add('IFCFOOTING',`Pad footing ${x/4+1}${z?'B':'A'}`,'Ground Floor',0,box(1.2,.45,1.2,x,-.75,z),'#9a8f80',[{name:'Pset_FootingCommon',props:[['Concrete','25 MPa'],['Reinforcement','Y12 @ 150 B/W']]}])));
+  add('IFCSLAB','Ground slab','Ground Floor',0,box(W+.6,.15,D+.6,W/2,-.075,D/2),'#b8bcc2',[{name:'Pset_SlabCommon',props:[['Thickness','150 mm'],['Mesh','A142']]}]);
+  fl.forEach(([st,y],fi)=>{
+    xs.forEach(x=>zs.forEach(z=>add('IFCCOLUMN',`Column C${x/4+1}${z?'B':'A'}`,st,y,box(.3,H-.45,.3,x,y+(H-.45)/2,z),'#8d96a3',[{name:'Pset_ColumnCommon',props:[['Size','300 × 300'],['LoadBearing','Yes']]}])));
+    zs.forEach(z=>xs.slice(1).forEach(x=>add('IFCBEAM',`Beam ${z?'B':'A'} ${x/4}-${x/4+1}`,st,y,box(4-.3,.45,.25,x-2,y+H-.225,z),'#7d8794',[{name:'Pset_BeamCommon',props:[['Size','250 × 450']]}])));
+    xs.forEach(x=>add('IFCBEAM',`Beam ${x/4+1} A-B`,st,y,box(.25,.45,D-.3,x,y+H-.225,D/2),'#7d8794',[{name:'Pset_BeamCommon',props:[['Size','250 × 450']]}]));
+    add(fi?'IFCROOF':'IFCSLAB',fi?'Roof slab':'First floor slab',fi?'Roof':'First Floor',fi?2*H:H,box(W+.6,.18,D+.6,W/2,y+H+.09,D/2),fi?'#c2410c':'#b8bcc2',[{name:fi?'Pset_RoofCommon':'Pset_SlabCommon',props:[['Thickness','180 mm']]}]);
+    zs.forEach(z=>xs.slice(1).forEach((x,bi)=>{const door=!fi&&!z&&(bi===1||bi===4);
+      add('IFCWALL',`${z?'Rear':'Front'} wall bay ${bi+1}`,st,y,box(3.7,H-.45,.15,x-2,y+(H-.45)/2,z),'#f1e3c8',[{name:'Pset_WallCommon',props:[['Material','150 mm concrete block'],['IsExternal','Yes'],['Finish','Rendered and painted']]}]);
+      if(door)add('IFCDOOR',`Door D${bi+1}`,st,y,box(.9,2.1,.2,x-2,y+1.05,z-.03),'#7c4a1e',[{name:'Pset_DoorCommon',props:[['Size','900 × 2100'],['Type','Solid timber']]}]);
+      else add('IFCWINDOW',`Window ${st[0]}${z?'R':'F'}${bi+1}`,st,y,box(1.8,1.2,.2,x-2,y+1.5,z+(z?.03:-.03)),'#5ec8e5',[{name:'Pset_WindowCommon',props:[['Size','1800 × 1200'],['Type','Aluminium louvre']]}],.85)}));
+    [0,24].forEach(x=>add('IFCWALL',`${x?'East':'West'} gable wall`,st,y,box(.15,H-.45,D-.3,x,y+(H-.45)/2,D/2),'#f1e3c8',[{name:'Pset_WallCommon',props:[['Material','150 mm concrete block'],['IsExternal','Yes']]}]));
+    [8,16].forEach(x=>add('IFCWALL',`Partition grid ${x/4+1}`,st,y,box(.15,H-.45,D-.3,x,y+(H-.45)/2,D/2),'#f6eedd',[{name:'Pset_WallCommon',props:[['Material','100 mm concrete block'],['IsExternal','No']]}]));
+  });
+  add('IFCSTAIR','Main stair','Ground Floor',0,box(1.2,H,3,W+1.4,H/2,D/2),'#a3a3a3',[{name:'Pset_StairCommon',props:[['Risers','18'],['Material','In-situ concrete']]}]);
+  add('IFCRAILING','First floor rail (front)','First Floor',H,box(W,1,.06,W/2,H+.18+.5,-.35),'#4d7c0f',[{name:'Pset_RailingCommon',props:[['Height','1000 mm']]}]);
+  const had=finishModel();
+  if(!had){autoDates(dstr(Date.now()-864e5*62));const set={'Ground Floor · Foundations':100,'Ground Floor · Columns':100,'Ground Floor · Beams':100,'Ground Floor · Slabs':100,'First Floor · Slabs':100,'Ground Floor · Walls':85,'First Floor · Columns':100,'First Floor · Beams':70,'Ground Floor · Stairs':40,'First Floor · Walls':20};
+    for(const[k,v]of Object.entries(set))if(pk[k])pk[k].pct=v;save();applyLook();render()}
+}
+
+/* ---------- 3D from traced PDF drawings ---------- */
+function buildTraced(traces,file){const list=Object.entries(traces||{});if(!list.length){if(M?.kind==='traced')loadDemo();return}
+  clearModel();M={name:file+' — 3D from drawings',key:'traced:'+file,kind:'traced',els:[]};let n=1;
+  for(const[tk,t]of list){const r=t.r,b=t.level||0,H=t.h,st=t.storey,ox=t.ox||0,oz=t.oz||0;
+    const ps=[{name:'Traced from drawing',props:[['Drawing',file],['View',t.view],['Storey height',nf(H,3)+' m']]}];
+    const add=(type,name,geo,color,src,op)=>addElement({id:n,gid:'TR'+String(n++).padStart(5,'0'),type,name,storey:st,elev:b,geo,color,opacity:op,psets:ps,src});
+    const box=(w,y0,y1,t2)=>{const ax=w.x0+ox,az=w.z0+oz,bx=w.x1+ox,bz=w.z1+oz,L=Math.max(Math.hypot(bx-ax,bz-az),.01);const g=new THREE.BoxGeometry(L,Math.max(y1-y0,.01),t2??w.t);g.rotateY(-Math.atan2(bz-az,bx-ax));g.translate((ax+bx)/2,b+(y0+y1)/2,(az+bz)/2);return g};
+    r.walls.forEach((w,i)=>{if(w.del)return;const src={tk,list:'walls',i};
+      if(w.col){const s=Math.max(Math.hypot(w.x1-w.x0,w.z1-w.z0),w.t,.3),cx=(w.x0+w.x1)/2,cz=(w.z0+w.z1)/2;add('IFCCOLUMN','Column',box({x0:cx-s/2,z0:cz,x1:cx+s/2,z1:cz},0,H,s),'#8d96a3',src)}
+      else add('IFCWALL',w.t<.125?'Partition wall':'Wall',box(w,0,H),'#f1e3c8',src)});
+    r.openings.forEach((o,i)=>{if(o.del)return;const src={tk,list:'openings',i},door=o.kind==='door',top=Math.min(t.head,H);
+      if(door)add('IFCDOOR','Door',box(o,0,top,.05),'#8a5a2b',src);
+      else{add('IFCWINDOW','Window',box(o,t.sill,top,Math.max(o.t*.4,.04)),'#5ec8e5',src,.85);if(t.sill>.02)add('IFCWALL','Wall below window',box(o,0,t.sill),'#e8dcc4',src)}
+      if(H-top>.02)add('IFCWALL',door?'Wall above door':'Wall above window',box(o,top,H),'#e8dcc4',src)});
+    for(const e of M.els)if(/^Wall (above|below)/.test(e.name))e.q.len=0;
+    if(!t.noSlab&&r.slab?.length){const mk=(y0,y1)=>merge(r.slab.map(q=>{const g=new THREE.BoxGeometry(q.x1-q.x0,y1-y0,q.z1-q.z0);g.translate((q.x0+q.x1)/2+ox,b+(y0+y1)/2,(q.z0+q.z1)/2+oz);return g}));
+      add('IFCSLAB','Floor slab',mk(-.15,0),'#b8bcc2',{tk,list:'slab'});add('IFCROOF','Roof slab',mk(H,H+.15),'#c9ced6',{tk,list:'slab'})}}
+  finishModel();if(tab!=='draw')render()}
+
+/* ---------- IFC loading ---------- */
+let WEBIFC=null,api=null;
+const lazyURL=n=>{const el=document.getElementById('lz-'+n);return el?URL.createObjectURL(new Blob([el.textContent],{type:'text/javascript'})):null};
+async function ensureIfc(){if(api)return;busy(true,'Loading the IFC engine…',.05);
+  const lw=document.getElementById('lz-wasm');if(lw&&!globalThis.__IFC_WASM_B64)globalThis.__IFC_WASM_B64=lw.textContent.trim();
+  if(!globalThis.__IFC_WASM_B64)await new Promise((r,j)=>{const s=document.createElement('script');s.src='./lib/ifc-wasm.js';s.onload=r;s.onerror=()=>j(new Error('IFC engine did not load'));document.head.appendChild(s)});
+  if(!globalThis.__IFC_WASM){const s=atob(globalThis.__IFC_WASM_B64),b=new Uint8Array(s.length);for(let i=0;i<s.length;i++)b[i]=s.charCodeAt(i);globalThis.__IFC_WASM=b.buffer}
+  WEBIFC=await import(lazyURL('webifc')||'./lib/web-ifc-api.min.js');api=new WEBIFC.IfcAPI();await api.Init(undefined,true)}
+const pause=()=>new Promise(r=>setTimeout(r,0));
+async function loadIfc(file){
+  try{await ensureIfc();busy(true,'Reading '+file.name+'…',.1);const buf=new Uint8Array(await file.arrayBuffer());
+  clearModel();const mid=api.OpenModel(buf,{COORDINATE_TO_ORIGIN:true});
+  M={name:file.name,key:'ifc:'+file.name+':'+buf.length,kind:'ifc',els:[],ifc:api,mid};
+  // storeys
+  busy(true,'Reading storeys…',.2);await pause();const stOf=new Map(),stEl=new Map();
+  try{const tree=await api.properties.getSpatialStructure(mid,false);
+    const walk=(n,st)=>{if(String(n.type).toUpperCase()==='IFCBUILDINGSTOREY'){const l=api.GetLine(mid,n.expressID);st=l.Name?.value||l.LongName?.value||'Storey '+n.expressID;stEl.set(st,+(l.Elevation?.value??0))}
+      if(st)stOf.set(n.expressID,st);(n.children||[]).forEach(c=>walk(c,st))};walk(tree,null)}catch(e){}
+  // unit scale for IFC quantity values
+  const sc={len:1,area:1,vol:1};try{const ids=api.GetLineIDsWithType(mid,WEBIFC.IFCSIUNIT);const pf={MILLI:1e-3,CENTI:1e-2,DECI:.1,KILO:1e3};
+    for(let i=0;i<ids.size();i++){const u=api.GetLine(mid,ids.get(i));const t=u.UnitType?.value,f=pf[u.Prefix?.value]||1;if(t==='LENGTHUNIT')sc.len=f;if(t==='AREAUNIT')sc.area=f*f;if(t==='VOLUMEUNIT')sc.vol=f*f*f}}catch(e){}
+  // property sets & quantity sets
+  busy(true,'Reading quantities and properties…',.3);await pause();const defs=new Map(),qto=new Map();
+  try{const rels=api.GetLineIDsWithType(mid,WEBIFC.IFCRELDEFINESBYPROPERTIES);
+    for(let i=0;i<rels.size();i++){const r=api.GetLine(mid,rels.get(i));const did=r.RelatingPropertyDefinition?.value;if(!did)continue;
+      const isQ=api.GetLineType(mid,did)===WEBIFC.IFCELEMENTQUANTITY;let qv=null;
+      if(isQ){qv={};const d=api.GetLine(mid,did);for(const q of d.Quantities||[]){try{const l=api.GetLine(mid,q.value);const nm=l.Name?.value;
+        if(l.LengthValue)qv[nm]=l.LengthValue.value*sc.len;else if(l.AreaValue)qv[nm]=l.AreaValue.value*sc.area;else if(l.VolumeValue)qv[nm]=l.VolumeValue.value*sc.vol;else if(l.CountValue)qv[nm]=l.CountValue.value}catch(e){}}}
+      for(const o of r.RelatedObjects||[]){const id=o.value;(defs.get(id)||defs.set(id,[]).get(id)).push(did);if(qv)qto.set(id,{...(qto.get(id)||{}),...qv})}}}catch(e){}
+  // geometry
+  busy(true,'Building the 3D model…',.45);await pause();const parts=new Map();let total=1,done=0;
+  api.StreamAllMeshes(mid,(fm,idx,tot)=>{total=tot;const id=fm.expressID;const list=parts.get(id)||parts.set(id,[]).get(id);
+    for(let i=0;i<fm.geometries.size();i++){const pg=fm.geometries.get(i);const g=api.GetGeometry(mid,pg.geometryExpressID);
+      const v=api.GetVertexArray(g.GetVertexData(),g.GetVertexDataSize()),ix=api.GetIndexArray(g.GetIndexData(),g.GetIndexDataSize());
+      const pos=new Float32Array(v.length/2),nor=new Float32Array(v.length/2);for(let k=0,j=0;k<v.length;k+=6,j+=3){pos[j]=v[k];pos[j+1]=v[k+1];pos[j+2]=v[k+2];nor[j]=v[k+3];nor[j+1]=v[k+4];nor[j+2]=v[k+5]}
+      const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('normal',new THREE.BufferAttribute(nor,3));geo.setIndex(new THREE.BufferAttribute(new Uint32Array(ix),1));
+      geo.applyMatrix4(new THREE.Matrix4().fromArray(pg.flatTransformation));list.push({geo,c:pg.color});g.delete?.()}
+    done++});
+  busy(true,'Sorting elements…',.8);await pause();let k=0;
+  for(const[id,list]of parts){const type=String(api.GetNameFromTypeCode(api.GetLineType(mid,id))||'IFCELEMENT').toUpperCase();if(type==='IFCSPACE'||type==='IFCOPENINGELEMENT'){list.forEach(p=>p.geo.dispose());continue}
+    const geo=merge(list.map(p=>p.geo));const c=list[0].c;const col='#'+new THREE.Color(c.x,c.y,c.z).getHexString();
+    let line={};try{line=api.GetLine(mid,id)}catch(e){}
+    const st=stOf.get(id)||'Unassigned';
+    addElement({id,gid:line.GlobalId?.value,type,name:line.Name?.value||'',storey:st,elev:stEl.get(st)??1e9,geo,color:col,opacity:c.w<1?Math.max(c.w,.35):1,defs:defs.get(id),qto:qto.get(id)});
+    if(++k%300===0){busy(true,'Sorting elements…',.8+.2*k/parts.size);await pause()}}
+  finishModel();setTab('model');toast(M.els.length+' elements loaded')}
+  catch(err){console.error(err);busy(false);toast('Could not open that file: '+(err.message||err));if(!M)loadDemo()}
+}
+function merge(gs){if(gs.length===1)return gs[0];let nv=0,ni=0;for(const g of gs){nv+=g.attributes.position.count;ni+=g.index.count}
+  const pos=new Float32Array(nv*3),nor=new Float32Array(nv*3),ix=new Uint32Array(ni);let ov=0,oi=0;
+  for(const g of gs){pos.set(g.attributes.position.array,ov*3);nor.set(g.attributes.normal.array,ov*3);const a=g.index.array;for(let i=0;i<a.length;i++)ix[oi+i]=a[i]+ov;ov+=g.attributes.position.count;oi+=a.length;g.dispose()}
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('normal',new THREE.BufferAttribute(nor,3));geo.setIndex(new THREE.BufferAttribute(ix,1));return geo}
+
+$('#openBtn').onclick=()=>$('#fileIn').click();
+$('#pdfIn').addEventListener('click',()=>{if(tab!=='draw')setTab('draw')});
+$('#fileIn').onchange=e=>{const f=e.target.files[0];if(f)loadIfc(f);e.target.value=''};
+$('#demoBtn').onclick=()=>{loadDemo();setTab('model')};
+view.addEventListener('dragover',e=>e.preventDefault());
+view.addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f&&/\.ifc$/i.test(f.name))loadIfc(f);else toast('Drop an .ifc file')});
+const DR=initDrawings({onTraces:(t,f)=>buildTraced(t,f),lazyURL,$,esc,nf,toast,storeys:()=>M?.storeys||[],changed:()=>{if(tab==='draw'||tab==='qty')render()}});
+window.KS={DR,loadIfc,get M(){return M},pk:()=>pk,overall,qtyCSV,progCSV};
+resize();if(Object.keys(DR.traces()).length)buildTraced(DR.traces(),DR.file());else loadDemo();
+}
+</script>
+</body>
+</html>
