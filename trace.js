@@ -9,17 +9,18 @@ const ap = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
 export async function extract(page, OPS) {
   const vp = page.getViewport({ scale: 1 }); const VT = vp.transform;
   const ol = await page.getOperatorList();
-  let ctm = [1, 0, 0, 1, 0, 0], lw = 1; const stack = [];
+  let ctm = [1, 0, 0, 1, 0, 0], lw = 1, col = '#000000'; const stack = [];
   let path = [], curves = []; const segs = [], arcs = [];
   const S = { [OPS.stroke]: 1, [OPS.closeStroke]: 1, [OPS.fillStroke]: 1, [OPS.eoFillStroke]: 1, [OPS.closeFillStroke]: 1, [OPS.closeEOFillStroke]: 1 };
   const F = { [OPS.fill]: 1, [OPS.eoFill]: 1, [OPS.endPath]: 1 };
   for (let i = 0; i < ol.fnArray.length; i++) {
     const fn = ol.fnArray[i], a = ol.argsArray[i];
-    if (fn === OPS.save) stack.push([ctm, lw]);
-    else if (fn === OPS.restore) { const s = stack.pop(); if (s) [ctm, lw] = s }
+    if (fn === OPS.save) stack.push([ctm, lw, col]);
+    else if (fn === OPS.restore) { const s = stack.pop(); if (s) [ctm, lw, col] = s }
+    else if (fn === OPS.setStrokeRGBColor) col = typeof a[0] === 'string' ? a[0] : '#' + [a[0], a[1], a[2]].map(v => Math.round(v > 1 ? v : v * 255).toString(16).padStart(2, '0')).join('')
     else if (fn === OPS.transform) ctm = mul(ctm, a);
-    else if (fn === OPS.paintFormXObjectBegin) { stack.push([ctm, lw]); if (a && a[0]) ctm = mul(ctm, a[0]) }
-    else if (fn === OPS.paintFormXObjectEnd) { const s = stack.pop(); if (s) [ctm, lw] = s }
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push([ctm, lw, col]); if (a && a[0]) ctm = mul(ctm, a[0]) }
+    else if (fn === OPS.paintFormXObjectEnd) { const s = stack.pop(); if (s) [ctm, lw, col] = s }
     else if (fn === OPS.setLineWidth) lw = a[0];
     else if (fn === OPS.constructPath) {
       const [ops, args] = a; let x = 0, y = 0, sx = 0, sy = 0;
@@ -37,7 +38,7 @@ export async function extract(page, OPS) {
       }
     }
     else if (S[fn]) { const w = lw * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) * Math.abs(VT[0] || VT[1]);
-      for (const s of path) segs.push({ x0: s[0][0], y0: s[0][1], x1: s[1][0], y1: s[1][1], w: Math.round(w * 100) / 100 });
+      for (const s of path) segs.push({ x0: s[0][0], y0: s[0][1], x1: s[1][0], y1: s[1][1], w: Math.round(w * 100) / 100, c: col });
       for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) });
       path = []; curves = [] }
     else if (F[fn]) { path = []; curves = [] }

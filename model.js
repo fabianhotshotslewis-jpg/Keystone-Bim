@@ -70,6 +70,9 @@ export function quantities(P) {
   for (const o of P.openings) { o.kind === 'door' ? q.doors++ : q.windows++; q.openArea += o.w * o.h }
   for (const c of P.columns) { q.cols++; q.colVol += c.s * c.s * level(P, c.lv).height }
   for (const l of P.levels) q.slabArea += slabFor(P, l.id).reduce((s, r) => s + (r.x1 - r.x0) * (r.z1 - r.z0), 0);
+  const pa = pts => Math.abs(pts.reduce((s, [x, y], i) => { const [x2, y2] = pts[(i + 1) % pts.length]; return s + x * y2 - x2 * y }, 0)) / 2;
+  q.paveArea = 0; q.paveVol = 0; q.ramps = 0; q.rampVol = 0;
+  for (const a of P.pave || []) { const A = pa(a.pts) - (a.hole ? pa(a.hole) : 0), t = a.t ?? 0.15; if (a.kind === 'ramp') { q.ramps++; q.rampVol += A * t } else { q.paveArea += A; q.paveVol += A * t } }
   return q;
 }
 

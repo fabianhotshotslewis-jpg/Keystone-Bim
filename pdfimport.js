@@ -26,7 +26,9 @@ export async function readSet(pdf, OPS, progress = () => { }) {
   progress('Reading levels from the sections', 0.92);
   let levels = null; try { levels = await readLevels(pdf) } catch (e) { /* none */ }
   place(plans);
-  return { sheets, plans, levels };
+  const site = plans.find(s => s.site), areas = site ? findAreas(site) : [];
+  for (const s of plans) delete s._data;
+  return { sheets, plans, levels, areas };
 }
 
 async function analyse(page, s, OPS) {
@@ -58,7 +60,7 @@ async function analyse(page, s, OPS) {
   // same name twice on one sheet (e.g. two pieces of one block): number them
   const seen = {}; for (const b of buildings) { seen[b.name] = (seen[b.name] || 0) + 1; if (seen[b.name] > 1) b.name += ' (' + seen[b.name] + ')' }
   const ox = box.x0, oy = box.y0, wallW = autoWeight(weights(data, box, mpu));
-  return { ratio, scaleFrom: sc ? 'dimensions (' + sc.agree + ' of ' + sc.of + ' agree)' : 'printed scale', mpu, wallW, box, buildings, origin: { x: ox, y: oy } };
+  return { ratio, scaleFrom: sc ? 'dimensions (' + sc.agree + ' of ' + sc.of + ' agree)' : 'printed scale', mpu, wallW, box, buildings, origin: { x: ox, y: oy }, _data: data };
 }
 
 function scan(s, data, box, mpu, minLen = 12) {
@@ -209,6 +211,51 @@ function place(plans) {
   }
 }
 
+// open concrete areas between the buildings (a named area inside a rectangle of lines) and the ramps drawn in them
+const AREA_RE = /^(OPEN|PLAY|PAVED|HARD|CONCRETE|ASSEMBLY|RECREATION(AL)?)\s+(AREA|COURT|COURTYARD|SPACE)$|^COURTYARD$|^QUADRANGLE$|^PLAZA$|^QUAD$/i;
+const isRed = c => { const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c || ''); return !!m && parseInt(m[1], 16) > 180 && parseInt(m[2], 16) < 120 && parseInt(m[3], 16) < 120 };
+function findAreas(site) {
+  const d = site._data; if (!d) return [];
+  const mpu = site.mpu, o = site.origin, X = x => (x - o.x) * mpu, Z = y => (y - o.y) * mpu;
+  const H = [], V = [];
+  for (const g of d.segs) { if (isRed(g.c)) continue; const x0 = X(g.x0), z0 = Z(g.y0), x1 = X(g.x1), z1 = Z(g.y1);
+    if (Math.abs(z1 - z0) < 0.03 && Math.abs(x1 - x0) > 0.05) H.push({ v: (z0 + z1) / 2, a: Math.min(x0, x1), b: Math.max(x0, x1) });
+    else if (Math.abs(x1 - x0) < 0.03 && Math.abs(z1 - z0) > 0.05) V.push({ v: (x0 + x1) / 2, a: Math.min(z0, z1), b: Math.max(z0, z1) }) }
+  const merge = ls => { ls.sort((p, q) => p.v - q.v || p.a - q.a); const m = []; for (const l of ls) { const k = m.findLast(q => Math.abs(q.v - l.v) < 0.03 && l.a <= q.b + 0.12); if (k && m.length - m.lastIndexOf(k) < 6) k.b = Math.max(k.b, l.b); else m.push({ ...l }) } return m };
+  const HM = merge(H), VM = merge(V), out = [];
+  const near = (ls, v, along, dir) => { let best = null; for (const l of ls) { if (l.b - l.a < 3 || along < l.a - 0.05 || along > l.b + 0.05) continue; const dd = (l.v - v) * dir; if (dd > 0.3 && (!best || dd < best.dd)) best = { l, dd } } return best?.l };
+  for (const i of site.items.filter(i => AREA_RE.test(i.s))) {
+    const px = X(i.x + i.w / 2), pz = Z(i.y - i.h / 2);
+    const t = near(HM, pz, px, -1), b = near(HM, pz, px, 1), l = near(VM, px, pz, -1), r = near(VM, px, pz, 1);
+    if (!t || !b || !l || !r) continue;
+    const R = { x0: l.v, x1: r.v, z0: t.v, z1: b.v }, w = R.x1 - R.x0, h = R.z1 - R.z0;
+    if (w < 3 || h < 3 || w > 250 || h > 250 || out.some(a => Math.abs(a.rect.x0 - R.x0) < 0.5 && Math.abs(a.rect.z0 - R.z0) < 0.5)) continue;
+    // slab thickness from a note inside it ("150MM ... SLAB")
+    const note = site.items.find(q => /SLAB/i.test(q.s) && /(\d{2,3})\s*MM/i.test(q.s) && X(q.x) > R.x0 && X(q.x) < R.x1 && Z(q.y) > R.z0 && Z(q.y) < R.z1) || site.items.find(q => /^\W*(\d{2,3})\s*MM/i.test(q.s) && X(q.x) > R.x0 && X(q.x) < R.x1 && Z(q.y) > R.z0 && Z(q.y) < R.z1);
+    const tm = note && +((note.s.match(/(\d{2,3})\s*MM/i) || [])[1]);
+    const ramps = [];
+    for (const q of site.items.filter(q => /^RAMP\b/i.test(q.s))) {
+      const qx = X(q.x + q.w / 2), qz = Z(q.y - q.h / 2); if (qx < R.x0 - 3 || qx > R.x1 + 3 || qz < R.z0 - 3 || qz > R.z1 + 3) continue;
+      let best = null;
+      for (const [ls, horiz] of [[HM, true], [VM, false]]) {
+        const sides = horiz ? [R.x0, R.x1] : [R.z0, R.z1];
+        const cand = ls.filter(k => k.b - k.a >= 1 && k.b - k.a <= 12 && (horiz ? k.v > R.z0 + 0.3 && k.v < R.z1 - 0.3 : k.v > R.x0 + 0.3 && k.v < R.x1 - 0.3) && sides.some(e => Math.abs(k.a - e) < 0.35 || Math.abs(k.b - e) < 0.35));
+        for (let m = 0; m < cand.length; m++) for (let n = m + 1; n < cand.length; n++) { const p1 = cand[m], p2 = cand[n], sep = Math.abs(p2.v - p1.v);
+          if (sep < 0.8 || sep > 4) continue; const a = Math.max(p1.a, p2.a), bb = Math.min(p1.b, p2.b); if (bb - a < 0.85 * Math.max(p1.b - p1.a, p2.b - p2.a)) continue;
+          const v0 = Math.min(p1.v, p2.v), v1 = Math.max(p1.v, p2.v), u = horiz ? qx : qz, v = horiz ? qz : qx;
+          const dist = Math.hypot(Math.max(0, a - u, u - bb), Math.max(0, v0 - v, v - v1)); if (dist > 2.5) continue;
+          if (!best || dist < best.dist - 0.05 || (Math.abs(dist - best.dist) < 0.05 && bb - a > best.b - best.a)) best = { dist, horiz, a, b: bb, v0, v1, sides } } }
+      if (!best || ramps.some(x => Math.abs(x.a0 - best.a) < 0.3 && Math.abs(x.v0 - best.v0) < 0.3)) continue;
+      // the end against the area's edge is the top (it rises to the walkway); the inner end is at the area's level
+      const atA = best.sides.some(e => Math.abs(best.a - e) < 0.35), hi = atA ? best.a : best.b, lo = atA ? best.b : best.a, vm = (best.v0 + best.v1) / 2;
+      const P2 = (u, v) => best.horiz ? { x: u, z: v } : { x: v, z: u };
+      ramps.push({ a0: best.a, v0: best.v0, low: P2(lo, vm), high: P2(hi, vm), w: best.v1 - best.v0, run: best.b - best.a });
+    }
+    out.push({ name: i.s.toUpperCase(), rect: R, t: tm >= 75 && tm <= 400 ? tm / 1000 : 0.15, ramps: ramps.map(({ a0, v0, ...k }) => k) });
+  }
+  return out;
+}
+
 // convert the chosen buildings into studio walls and openings (plan metres, y down), laid out on the site
 export function toProject(chosen, opts = {}) {
   const out = { walls: [], openings: [], labels: [], under: [] }; let rowX = 0, rowZ = null;
@@ -229,6 +276,20 @@ export function toProject(chosen, opts = {}) {
     // where the corner of this drawing's piece of sheet lands, so the drawing can lie faintly under the walls
     const o = b.origin || { x: 0, y: 0 }, P = T((b.sheetBox.x0 - o.x) * b.mpu, (b.sheetBox.y0 - o.y) * b.mpu), rot = b.place ? b.place.rot : 0;
     out.under.push({ sheet: s.n, box: b.sheetBox, mpu: b.mpu, x: r3(P.x), y: r3(P.z), rot, w: (b.sheetBox.x1 - b.sheetBox.x0) * b.mpu, h: (b.sheetBox.y1 - b.sheetBox.y0) * b.mpu });
+  }
+  // the open areas, and the walkway between each and the walls around it
+  out.areas = [];
+  for (const A of opts.areas || []) { const R = A.rect, side = (axisH, v, lo, hi, dir) => { let best = null;
+      for (const w of out.walls) { const h = Math.abs(w.y2 - w.y1) < 0.05, vv = Math.abs(w.x2 - w.x1) < 0.05; if (axisH ? !h : !vv) continue;
+        const wv = axisH ? (w.y1 + w.y2) / 2 : (w.x1 + w.x2) / 2, a = axisH ? Math.min(w.x1, w.x2) : Math.min(w.y1, w.y2), b = axisH ? Math.max(w.x1, w.x2) : Math.max(w.y1, w.y2);
+        const ov = Math.min(b, hi) - Math.max(a, lo); if (ov < Math.min(2, (hi - lo) * 0.3)) continue; const dd = (wv - v) * dir - w.t / 2; if (dd > 0.3 && dd < 6 && (!best || dd < best)) best = dd }
+      return best || 0 };
+    const gT = side(true, R.z0, R.x0, R.x1, -1), gB = side(true, R.z1, R.x0, R.x1, 1), gL = side(false, R.x0, R.z0, R.z1, -1), gR = side(false, R.x1, R.z0, R.z1, 1);
+    const E = { x0: R.x0 - gL, x1: R.x1 + gR, z0: R.z0 - gT, z1: R.z1 + gB }, rect = q => [[q.x0, q.z0], [q.x1, q.z0], [q.x1, q.z1], [q.x0, q.z1]].map(([x, z]) => [r3(x), r3(z)]);
+    const run = Math.max(0, ...A.ramps.map(r => r.run));
+    out.areas.push({ name: A.name, t: A.t, pts: rect(R), walk: gT + gB + gL + gR > 0 ? { pts: rect(E), hole: rect(R) } : null, rise: run ? Math.round(run / 12 / 0.025) * 0.025 : 0,
+      ramps: A.ramps.map(r => { const ux = r.high.x - r.low.x, uz = r.high.z - r.low.z, L = Math.hypot(ux, uz) || 1, nx = -uz / L * r.w / 2, nz = ux / L * r.w / 2;
+        return { w: r3(r.w), run: r3(r.run), pts: [[r.low.x + nx, r.low.z + nz], [r.low.x - nx, r.low.z - nz], [r.high.x - nx, r.high.z - nz], [r.high.x + nx, r.high.z + nz]].map(([x, z]) => [r3(x), r3(z)]) } }) });
   }
   return out;
 }
