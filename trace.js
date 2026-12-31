@@ -128,13 +128,13 @@ export function detect(data, box, mpu, o = {}) {
 
 // Floor / roof slab outline: everything enclosed by walls and openings. Closed regions bigger than roomMax m²
 // (courtyards, open areas) and anything that reaches the edge are left out. Returned as rectangles.
-function slabRects(out, roomMax, cell = 0.2) {
+function slabRects(out, roomMax, cell = 0.2, close = 0) {
   const fp = out.footprint; if (!fp) return [];
   const X0 = fp.x0 - 1, Z0 = fp.z0 - 1, nx = Math.ceil((fp.x1 - fp.x0 + 2) / cell), nz = Math.ceil((fp.z1 - fp.z0 + 2) / cell);
   if (nx * nz > 4e6) return [{ x0: fp.x0, z0: fp.z0, x1: fp.x1, z1: fp.z1 }];
   const g = new Uint8Array(nx * nz);
   for (const s of out.walls.concat(out.openings)) {
-    const r = s.t / 2 + cell * 0.75, dx = s.x1 - s.x0, dz = s.z1 - s.z0, L2 = dx * dx + dz * dz || 1e-9;
+    const r = s.t / 2 + cell * 0.75 + close, dx = s.x1 - s.x0, dz = s.z1 - s.z0, L2 = dx * dx + dz * dz || 1e-9;
     const i0 = Math.max(0, Math.floor((Math.min(s.x0, s.x1) - r - X0) / cell)), i1 = Math.min(nx - 1, Math.ceil((Math.max(s.x0, s.x1) + r - X0) / cell));
     const j0 = Math.max(0, Math.floor((Math.min(s.z0, s.z1) - r - Z0) / cell)), j1 = Math.min(nz - 1, Math.ceil((Math.max(s.z0, s.z1) + r - Z0) / cell));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const px = X0 + (i + .5) * cell, pz = Z0 + (j + .5) * cell;
@@ -146,6 +146,11 @@ function slabRects(out, roomMax, cell = 0.2) {
     while (h < t) { const c = q[h++]; cells.push(c); const i = c % nx, j = (c / nx) | 0; if (i === 0 || j === 0 || i === nx - 1 || j === nz - 1) edge = true;
       for (const n of [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < nz - 1 ? c + nx : -1]) if (n >= 0 && !g[n] && !seen[n]) { seen[n] = 1; q[t++] = n } }
     if (!edge && cells.length * cell * cell <= roomMax) for (const c of cells) keep[c] = 1 }
+  // a closing: walls were drawn fatter to bridge small gaps; take that extra back off the outside again
+  if (close > 0) { const INF = 1e9, dist = new Float32Array(nx * nz); for (let k = 0; k < nx * nz; k++) dist[k] = keep[k] ? INF : 0;
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const k = j * nx + i; if (!dist[k]) continue; let m = dist[k]; if (i) m = Math.min(m, dist[k - 1] + 1); if (j) m = Math.min(m, dist[k - nx] + 1); if (i && j) m = Math.min(m, dist[k - nx - 1] + 1.414); if (j && i < nx - 1) m = Math.min(m, dist[k - nx + 1] + 1.414); dist[k] = m }
+    for (let j = nz - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) { const k = j * nx + i; if (!dist[k]) continue; let m = dist[k]; if (i < nx - 1) m = Math.min(m, dist[k + 1] + 1); if (j < nz - 1) m = Math.min(m, dist[k + nx] + 1); if (i < nx - 1 && j < nz - 1) m = Math.min(m, dist[k + nx + 1] + 1.414); if (j < nz - 1 && i) m = Math.min(m, dist[k + nx - 1] + 1.414); dist[k] = m }
+    for (let k = 0; k < nx * nz; k++) if (keep[k] && dist[k] * cell <= close) keep[k] = 0 }
   const rects = [], open = new Map();
   for (let j = 0; j < nz; j++) { const runs = []; for (let i = 0; i < nx;) { if (!keep[j * nx + i]) { i++; continue } let e = i; while (e < nx && keep[j * nx + e]) e++; runs.push([i, e]); i = e }
     const next = new Map(); for (const [a, b] of runs) { const k = a + ',' + b, r = open.get(k); if (r) { r.z1 = Z0 + (j + 1) * cell; next.set(k, r) } else { const nr = { x0: X0 + a * cell, x1: X0 + b * cell, z0: Z0 + j * cell, z1: Z0 + (j + 1) * cell }; rects.push(nr); next.set(k, nr) } }
@@ -195,9 +200,9 @@ export async function findScale(page, data, box) {
 }
 
 // Slab outline for walls drawn in the studio: walls/openings as {x0,z0,x1,z1,t}; returns rectangles in the same units.
-export function slabOutline(walls, openings = [], roomMax = 400) {
+export function slabOutline(walls, openings = [], roomMax = 400, close = 0) {
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
   for (const w of walls) { const h = w.t / 2; x0 = Math.min(x0, w.x0 - h, w.x1 - h); x1 = Math.max(x1, w.x0 + h, w.x1 + h); z0 = Math.min(z0, w.z0 - h, w.z1 - h); z1 = Math.max(z1, w.z0 + h, w.z1 + h) }
   if (!isFinite(x0)) return [];
-  return slabRects({ walls, openings, footprint: { x0, z0, x1, z1 } }, roomMax);
+  return slabRects({ walls, openings, footprint: { x0: x0 - close, z0: z0 - close, x1: x1 + close, z1: z1 + close } }, roomMax, 0.2, close);
 }

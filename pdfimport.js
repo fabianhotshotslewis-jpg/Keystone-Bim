@@ -77,7 +77,10 @@ function scan(s, data, box, mpu, minLen = 12) {
   const labels = s.items.filter(i => i.h >= 8 && /[A-Z]{3,}/.test(i.s) && i.s.length <= 30 && !/PLAN|SCALE|SLAB|CONCRETE|FINISH|MESH|COLOR|CLIENT|NOTE|SEE |DETAIL|SECTION/i.test(i.s) && i.x < box.x1).map(i => ({ s: i.s.toUpperCase(), ...toM(i.x, i.y) }));
   const pieces = all.map(w => ({ ...line(w), kind: w.col ? 'pier' : 'wall' }));
   const opens = allOpen.map(o => ({ ...line(o), kind: o.kind }));
-  const buildings = groupPieces(pieces).map(ps => assemble(ps, opens, tags)).filter(b => b.walls.length >= (minLen ? 4 : 1) && b.len >= minLen);
+  // every drawn line in metres, by direction, to check what is drawn in a gap between two wall pieces
+  const raw = {}; for (const g of data.segs) { if (g.x0 < box.x0 || g.x0 > box.x1 || g.y0 < box.y0 || g.y0 > box.y1) continue; const A = toM(g.x0, g.y0), B = toM(g.x1, g.y1); if (Math.hypot(B.x - A.x, B.z - A.z) < 0.05) continue;
+    const l = line({ x0: A.x, z0: A.z, x1: B.x, z1: B.z }); (raw[l.deg] ||= []).push(l) }
+  const buildings = groupPieces(pieces).map(ps => assemble(ps, opens, tags, raw)).filter(b => b.walls.length >= (minLen ? 4 : 1) && b.len >= minLen);
   // name each building: a big BLOCK label inside, else a PLAN title just below it, else the sheet title
   for (const b of buildings) {
     const inside = s.items.filter(i => /^BLOCK\s+[A-Z0-9]+$/i.test(i.s)).map(i => ({ i, ...toM(i.x, i.y) })).filter(p => p.x >= b.bbox.x0 && p.x <= b.bbox.x1 && p.z >= b.bbox.z0 && p.z <= b.bbox.z1).sort((a, c) => c.i.h - a.i.h)[0];
@@ -111,7 +114,7 @@ function groupPieces(ps) {
 }
 
 // join the pieces on each wall line into whole walls with their doors and windows
-function assemble(ps, opens, tags) {
+function assemble(ps, opens, tags, raw = {}) {
   const lines = []; // cluster by direction and offset
   for (const p of [...ps].sort((a, b) => a.deg - b.deg || a.v - b.v)) { const L = lines.find(l => l.deg === p.deg && Math.abs(l.v - p.v) < 0.13); if (L) L.ps.push(p); else lines.push({ deg: p.deg, v: p.v, ps: [p] }) }
   const tagAt = (P, r = 1.6) => { let best = null, bd = r; for (const t of tags) { const d = Math.hypot(t.x - P.x, t.z - P.z); if (d < bd) { bd = d; best = t } } return best };
@@ -130,6 +133,14 @@ function assemble(ps, opens, tags) {
       if (ch && (x.a - ch.b <= 0.7 || lo.some(o => o.a <= ch.b + 0.15 && o.b >= x.a - 0.15) || (x.a - ch.b <= 3.2 && tagAt(pt(L.deg, (ch.b + x.a) / 2, v), 1.4)))) { ch.b = Math.max(ch.b, x.b); ch.iv.push(x) }
       else { ch = { a: x.a, b: x.b, iv: [x] }; chains.push(ch) }
     }
+    // a longer gap along the same wall where lines are still drawn on the wall's faces (fittings against it, a wall drawn
+    // lighter): carry the wall through, as a window or door if one is marked there
+    const faces = (raw[L.deg] || []).filter(r => Math.abs(r.v - v) <= t / 2 + 0.08);
+    for (let k = 0; k + 1 < chains.length; k++) { const c1 = chains[k], c2 = chains[k + 1], g = c2.a - c1.b; if (g <= 0.7 || g > 4.5) continue;
+      const iv = faces.filter(r => r.b > c1.b && r.a < c2.a).map(r => [Math.max(r.a, c1.b), Math.min(r.b, c2.a)]).sort((p, q) => p[0] - q[0]); let cov = 0, e = c1.b; for (const [p, q] of iv) { if (q > e) { cov += q - Math.max(p, e); e = q } }
+      if (cov < 0.6 * g) continue; const tg = tagAt(pt(L.deg, (c1.b + c2.a) / 2, v), 1.6);
+      if (tg?.k !== 'D') c1.iv.push({ a: c1.b, b: c2.a, glass: tg?.k === 'W' });
+      c1.b = c2.b; c1.iv.push(...c2.iv); chains.splice(k + 1, 1); k--; }
     for (const c of chains) {
       // window runs hanging past the last solid piece are leader or extension lines unless a window tag sits beside them
       const sol = c.iv.filter(x => !x.glass);
@@ -150,21 +161,39 @@ function assemble(ps, opens, tags) {
       walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src })), deg: L.deg });
     }
   }
-  heal(walls);
+  // a short piece running right alongside a longer wall is part of that wall's drawing (a pier, a frame): drop it
+  for (let i = walls.length - 1; i >= 0; i--) { const w = walls[i], L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1); if (L >= 1.2 || w.openings.length) continue; const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, mx = (w.x1 + w.x2) / 2, my = (w.y1 + w.y2) / 2;
+    if (walls.some(o => { if (o === w) return false; const M = Math.hypot(o.x2 - o.x1, o.y2 - o.y1); if (M <= L) return false; const vx = (o.x2 - o.x1) / M, vy = (o.y2 - o.y1) / M; if (Math.abs(ux * vy - uy * vx) > 0.1) return false;
+      const along = (mx - o.x1) * vx + (my - o.y1) * vy, off = Math.abs(-(mx - o.x1) * vy + (my - o.y1) * vx); return along > -0.3 && along < M + 0.3 && off < (w.t + o.t) / 2 + 0.3 })) walls.splice(i, 1) }
+  heal(walls, tagAt);
   let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9, len = 0; for (const w of walls) { x0 = Math.min(x0, w.x1, w.x2); x1 = Math.max(x1, w.x1, w.x2); z0 = Math.min(z0, w.y1, w.y2); z1 = Math.max(z1, w.y1, w.y2); len += Math.hypot(w.x2 - w.x1, w.y2 - w.y1) }
   return { walls, bbox: { x0, z0, x1, z1 }, len };
 }
 
-// bring wall ends that stop short of (or run past) a crossing wall onto that wall's centre line
-function heal(ws) {
-  for (const w of ws) for (const e of [1, 2]) {
-    const ex = w['x' + e], ey = w['y' + e], ox = w['x' + (3 - e)], oy = w['y' + (3 - e)], L = Math.hypot(ex - ox, ey - oy); if (L < 1e-6) continue; const ux = (ex - ox) / L, uy = (ey - oy) / L;
-    let best = null, bd = Infinity;
-    for (const o of ws) { if (o === w) continue; const vx = o.x2 - o.x1, vy = o.y2 - o.y1, M = Math.hypot(vx, vy); if (M < 1e-6) continue; const wx = vx / M, wy = vy / M; const den = ux * wy - uy * wx; if (Math.abs(den) < 0.34) continue;
-      const s = ((o.x1 - ox) * wy - (o.y1 - oy) * wx) / den, tt = ((o.x1 - ox) * uy - (o.y1 - oy) * ux) / den; // s along w from its other end, tt along o
-      const lim = Math.max(w.t, o.t) / 2 + 0.25; if (Math.abs(s - L) > lim || tt < -o.t || tt > M + o.t) continue;
-      const d = Math.abs(s - L); if (d < bd) { bd = d; best = { x: ox + ux * s, y: oy + uy * s, s } } }
-    if (best) { const shift = best.s - L; if (e === 1) for (const op of w.openings) op.off += shift; w['x' + e] = best.x; w['y' + e] = best.y }
+// join the walls: bring each wall end that stops short of (or runs past) a crossing wall onto that wall's centre line,
+// reaching up to 1.5 m, and where two walls both stop short of a corner, carry both on to meet. A gap carried over
+// that has a door or window mark beside it stays open as that door or window.
+function heal(ws, tagAt = () => null) {
+  const REACH = 1.5, used = [];
+  for (const w of ws) { const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1; for (const o of w.openings) used.push({ x: w.x1 + (w.x2 - w.x1) * o.off / L, z: w.y1 + (w.y2 - w.y1) * o.off / L }) }
+  const freeTag = (P, r) => { const tg = tagAt(P, r); return tg && !used.some(u => Math.hypot(u.x - tg.x, u.z - tg.z) < 1.3) ? tg : null };
+  const endInfo = (w, e) => { const ex = w['x' + e], ey = w['y' + e], ox = w['x' + (3 - e)], oy = w['y' + (3 - e)], L = Math.hypot(ex - ox, ey - oy); return { ex, ey, ox, oy, L, ux: (ex - ox) / (L || 1), uy: (ey - oy) / (L || 1) } };
+  const moveEnd = (w, e, x, y) => { const I = endInfo(w, e), ext = Math.hypot(x - I.ox, y - I.oy) - I.L;
+    if (e === 1) for (const op of w.openings) op.off += ext;
+    // a long carry past the jamb: a door or window if one is marked there
+    if (ext > 0.55) { const gap = ext - 0.05, mid = { x: I.ex + I.ux * gap / 2, z: I.ey + I.uy * gap / 2 }, tg = freeTag(mid, 1.0);
+      if (tg && gap >= 0.55) { w.openings.push({ kind: tg.k === 'D' ? 'door' : 'window', off: e === 2 ? I.L + gap / 2 : gap / 2 + 0.05, w: gap, src: 'corner' }); used.push({ x: tg.x, z: tg.z }) } }
+    w['x' + e] = x; w['y' + e] = y };
+  for (let pass = 0; pass < 2; pass++) for (const w of ws) for (const e of [1, 2]) {
+    const I = endInfo(w, e); if (I.L < 1e-6) continue;
+    let best = null;
+    for (const o of ws) { if (o === w) continue; const vx = o.x2 - o.x1, vy = o.y2 - o.y1, M = Math.hypot(vx, vy); if (M < 1e-6) continue; const wx = vx / M, wy = vy / M; const den = I.ux * wy - I.uy * wx; if (Math.abs(den) < 0.34) continue;
+      const sA = ((o.x1 - I.ox) * wy - (o.y1 - I.oy) * wx) / den, tt = ((o.x1 - I.ox) * I.uy - (o.y1 - I.oy) * I.ux) / den; // along w from its other end, along o
+      const ext = sA - I.L, back = Math.max(w.t, o.t) / 2 + 0.25; if (ext < -back || ext > REACH) continue;
+      let oe = 0, oext = 0; if (tt < -o.t) { oe = 1; oext = -tt } else if (tt > M + o.t) { oe = 2; oext = tt - M } if (oext > REACH) continue;
+      const cost = Math.abs(ext) + oext * 1.5; if (!best || cost < best.cost) best = { cost, x: I.ox + I.ux * sA, y: I.oy + I.uy * sA, o, oe } }
+    if (!best || best.cost < 1e-4) continue;
+    moveEnd(w, e, best.x, best.y); if (best.oe) moveEnd(best.o, best.oe, best.x, best.y);
   }
 }
 
