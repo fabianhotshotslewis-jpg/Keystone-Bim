@@ -1,6 +1,7 @@
 // KEYSTONE BIM — design studio: draw on plan (building + AutoCAD-style drafting), see it in 3D, save, export IFC.
 import * as THREE from 'three';
 import { OrbitControls } from './lib/OrbitControls.js';
+import { readSet, toProject } from './pdfimport.js';
 import { foundations, foundSet, hasFooting, WALL_TYPES, uid, newProject, sampleProject, level, wallLen, wallH, openingsOf, extendedWalls, slabFor, quantities } from './model.js';
 import { writeIFC } from './ifcwrite.js';
 import { toDXF, parseDXF, layerName } from './dxf.js';
@@ -309,6 +310,7 @@ function drawPlan() {
   for (let gy = Math.floor(tl.y / step) * step; gy <= br.y; gy += step) { const [, sy] = W2S(0, gy); cx.strokeStyle = Math.abs(gy % 5) < 1e-6 ? '#24324a' : '#162236'; cx.beginPath(); cx.moveTo(0, sy); cx.lineTo(w, sy); cx.stroke() }
   const [ox, oy] = W2S(0, 0); cx.strokeStyle = '#3b4d6b'; cx.beginPath(); cx.moveTo(ox - 10, oy); cx.lineTo(ox + 10, oy); cx.moveTo(ox, oy - 10); cx.lineTo(ox, oy + 10); cx.stroke();
   }
+  drawUnder();
   const lvs = [...P.levels].sort((a, b) => a.elev - b.elev), li = lvs.findIndex(l => l.id === cur);
   if (li > 0 && !PLOT) { cx.fillStyle = '#1c2840'; for (const e of extendedWalls(P, lvs[li - 1].id)) { path(wallPoly(e)); cx.fill() } }
   const hv = (k, id) => !PLOT && hover && hover.k === k && hover.id === id;
@@ -793,7 +795,7 @@ function renderSide() {
   $('#addLy').onclick = () => { const id = uid('Y'); edit('Layer added.', () => { P.layers.push({ id, name: 'Layer ' + P.layers.length, color: ['#f87171', '#60a5fa', '#e879f9', '#22d3ee', '#4ade80', '#facc15'][P.layers.length % 6], on: true, lock: false }); P.curLayer = id }) };
 }
 function field(lbl, key, val, opt = {}) { return `<label class="f">${esc(lbl)}${opt.sel ? `<select data-k="${key}">${opt.sel.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : `<input data-k="${key}" value="${esc(val)}" inputmode="${opt.text ? 'text' : 'decimal'}" ${opt.ph ? `placeholder="${esc(opt.ph)}"` : ''}>`}</label>` }
-const HELP = `<details><summary>How to draw</summary><p class="note">Pick a tool from the bar above the plan or the rail on the left, or just start typing a command and press Enter or Space. Click points on the plan, or type them: a length (in the direction of the cursor), @dx,dy, @length&lt;angle, or #x,y for an exact position. Enter or right-click finishes; Enter on an empty line repeats the last command; Esc cancels. Modify tools work on what is selected — select first, or start the tool and pick objects, then press Enter. Drag left-to-right for a window selection (only objects fully inside), right-to-left for a crossing selection (anything it touches). Drag a blue grip to stretch. Closed shapes (rectangles, closed polylines, polygons, circles, ellipses) can be filled with a material — concrete, timber, steel, earth and more — from their properties. Click Foundations under the storeys to see the footings worked out from the ground floor walls and columns, change their sizes, and get excavation and concrete quantities. Ctrl+C / Ctrl+V copy and paste at the cursor, Ctrl+A selects everything on the storey. F3 object snaps, F8 ortho, F9 grid snap, F10 polar (15° steps). Move around: drag with the wheel button, right button or two fingers; scroll or pinch to zoom.</p></details>
+const HELP = `<details><summary>How to draw</summary><p class="note">Pick a tool from the bar above the plan or the rail on the left, or just start typing a command and press Enter or Space. Click points on the plan, or type them: a length (in the direction of the cursor), @dx,dy, @length&lt;angle, or #x,y for an exact position. Enter or right-click finishes; Enter on an empty line repeats the last command; Esc cancels. Modify tools work on what is selected — select first, or start the tool and pick objects, then press Enter. Drag left-to-right for a window selection (only objects fully inside), right-to-left for a crossing selection (anything it touches). Drag a blue grip to stretch. Closed shapes (rectangles, closed polylines, polygons, circles, ellipses) can be filled with a material — concrete, timber, steel, earth and more — from their properties. Import drawings, on the top bar, builds the walls, doors and windows from a PDF drawing set exported from AutoCAD or Revit: it finds the floor plans, works out each one's scale from its dimensions, puts each block in its place using the overall plan, and takes the wall height and floor level from the sections. Untick anything you don't want before pressing Build it, then check the walls against the faint drawing underneath (hide it under Drawing settings) and fix what it missed with the drawing tools. Click Foundations under the storeys to see the footings worked out from the ground floor walls and columns, change their sizes, and get excavation and concrete quantities. Ctrl+C / Ctrl+V copy and paste at the cursor, Ctrl+A selects everything on the storey. F3 object snaps, F8 ortho, F9 grid snap, F10 polar (15° steps). Move around: drag with the wheel button, right button or two fingers; scroll or pinch to zoom.</p></details>
 <details><summary>Command list</summary><p class="note mono" style="line-height:1.7">L line · PL polyline · REC rectangle · C circle · A arc · POL polygon · EL ellipse · SPL spline · H hatch · T text · DLI linear dim · DAL aligned dim<br>M move · CO copy · RO rotate · MI mirror · SC scale · O offset · TR trim · EX extend · F fillet · AR array · X explode · E erase · MA match properties<br>B make block · I insert block · PLOT print to PDF / DXF export &amp; import<br>W wall · RM room · DR door · WN window · COL column · DI distance · LA layers · Z zoom all · U undo</p></details>`;
 function draftProps(e) {
   const lyrs = P.layers.map(l => [l.id, l.name]), base = field('Layer', 'layer', e.layer || '0', { sel: lyrs }) + `<div class="g2">${field('Colour', 'color', e.color || '', { sel: COLORS })}${e.k === 'text' || e.k === 'hatch' || e.k === 'dim' ? '' : field('Linetype', 'lt', e.lt || 'cont', { sel: Object.entries(LTYPES).map(([k, v]) => [k, v[0]]) })}</div>`
@@ -849,6 +851,7 @@ function renderProps() {
     <div class="g2">${field('Text height (m)', 'tH', dflt('textH', 0.25))}${field('Dim text (m)', 'dmH', dflt('dimH', 0.2))}</div>${field('Hatch pattern', 'hP', dflt('hatch', 'ansi31'), { sel: Object.entries(HATCHES) })}
     <h3>This storey</h3>${field('Name', 'lvName', lv.name, { text: true })}<div class="g2">${field('Floor level (m)', 'lvElev', lv.elev)}${field('Wall height (m)', 'lvH', lv.height)}</div>
     ${P.levels.length > 1 ? `<button class="b" id="copyDown" style="width:100%;margin-bottom:6px">Copy walls from storey below</button><button class="b" id="delLv" style="width:100%">Delete this storey</button>` : `<button class="b" id="copyUp" style="width:100%">Add storey with these walls</button>`}
+    ${UNDER.length && UNDER.lv === cur ? field('Imported drawing underneath', 'under', F.under ? 'yes' : 'no', { sel: [['yes', 'Show'], ['no', 'Hide']] }) : ''}
     ${matAreas()}<h3>Slabs</h3>${field('Slab thickness (m)', 'slabT', P.settings.slabT ?? 0.15)}${field('Roof', 'roofSlab', P.settings.roofSlab === false ? 'no' : 'yes', { sel: [['yes', 'Flat concrete roof slab'], ['no', 'No roof (open top)']] })}${HELP}`;
   } else if (s.k === 'wall') {
     const L = wallLen(el), hh = wallH(P, el), oa = openingsOf(P, el.id).reduce((s, o) => s + o.w * o.h, 0);
@@ -896,6 +899,7 @@ function setProp(k, v) {
     if (ok(num, 0.05, 100)) return edit(null, () => el.fsc = num); return toast('Please enter a sensible number') }
   if (!el) {
     if (k === 'curType') { P.curType = v; return changed() }
+    if (k === 'under') { F.under = v === 'yes'; return drawPlan() }
     const d = P.defaults; d.door ||= { w: 0.9, h: 2.1, sill: 0 }; d.window ||= { w: 1.5, h: 1.2, sill: 0.9 };
     const map = { dW: ['door', 'w'], dH: ['door', 'h'], nW: ['window', 'w'], nH: ['window', 'h'], nS: ['window', 'sill'] };
     if (map[k] && ok(num, 0, 6)) { d[map[k][0]][map[k][1]] = num; return changed() }
@@ -1045,8 +1049,8 @@ $('#bOpen').onclick = async () => {
   $('#mcard').querySelectorAll('[data-id]').forEach(b => b.onclick = () => { const p = ps.find(x => x.id === b.dataset.id); try { loadProject(JSON.parse(p.data)) } catch (e) { toast('Could not open that project') } closeModal() });
   $('#mFile').onclick = () => $('#fOpen').click(); $('#mClose').onclick = closeModal;
 };
-function loadProject(np) { if (!np?.walls || !np.levels?.length) return toast('That is not a KEYSTONE project'); cloudSave(); P = norm(np); cur = P.levels[0].id; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); toast('Opened ' + P.name) }
-$('#bNew').onclick = () => { cloudSave(); P = norm(newProject('New project')); cur = 'L1'; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); setTool('rect'); toast('New project — draw a room to start') };
+function loadProject(np) { if (!np?.walls || !np.levels?.length) return toast('That is not a KEYSTONE project'); cloudSave(); UNDER = []; P = norm(np); cur = P.levels[0].id; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); toast('Opened ' + P.name) }
+$('#bNew').onclick = () => { cloudSave(); UNDER = []; P = norm(newProject('New project')); cur = 'L1'; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); setTool('rect'); toast('New project — draw a room to start') };
 $('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { loadProject(JSON.parse(await f.text())); closeModal() } catch (err) { toast('Could not read that file') } };
 const OK_EXT = /\.(gif|png|jpe?g|webp|txt|json|md|docx|pptx|csv|html|svg|pdf|xlsx|zip)$/i;
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })();
@@ -1192,6 +1196,93 @@ function openOutput() {
 $('#fDxf').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (/\.dwg$/i.test(f.name)) return toast('DWG files can\'t be read here — save it as DXF in AutoCAD first'); toast('Reading ' + f.name + '…'); importDXF(await f.text(), f.name) };
 document.querySelectorAll('[data-act=out]').forEach(b => b.onclick = openOutput);
 
+
+/* ---------------- import a PDF drawing set: build the building from it ---------------- */
+let UNDER = []; F.under = true;
+let pdfLib = null;
+async function pdfjs() { if (!pdfLib) { pdfLib = await import(new URL('./lib/pdf.min.js', import.meta.url).href); pdfLib.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href } return pdfLib }
+const nearType = t => Object.entries(WALL_TYPES).sort((a, b) => Math.abs(a[1].t - t) - Math.abs(b[1].t - t))[0][0];
+function drawUnder() {
+  if (!F.under || PLOT || F.found || !UNDER.length || cur !== UNDER.lv) return;
+  cx.save(); cx.globalAlpha = 0.55;
+  for (const u of UNDER) { const [sx, sy] = W2S(u.x, u.y); cx.save(); cx.translate(sx, sy); cx.rotate(u.rot * Math.PI / 180); cx.drawImage(u.img, 0, 0, u.w * cam.s, u.h * cam.s); cx.restore() }
+  cx.restore();
+}
+// a piece of a sheet as faint light lines on a clear background (the plan is dark)
+async function underImage(pdf, n, box) {
+  const page = await pdf.getPage(n), k = Math.min(3, 2400 / Math.max(box.x1 - box.x0, box.y1 - box.y0)), vp = page.getViewport({ scale: k });
+  const c = document.createElement('canvas'); c.width = Math.ceil((box.x1 - box.x0) * k); c.height = Math.ceil((box.y1 - box.y0) * k);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: g, viewport: vp, transform: [1, 0, 0, 1, -box.x0 * k, -box.y0 * k] }).promise;
+  const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
+  for (let i = 0; i < d.length; i += 4) { const a = 255 - (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11); d[i] = 125; d[i + 1] = 160; d[i + 2] = 205; d[i + 3] = a < 40 ? 0 : a }
+  g.putImageData(im, 0, 0); return c;
+}
+function importBar(msg, f) { const p = $('#impP'); if (!p) return; $('#impM').textContent = msg; p.style.width = Math.round(f * 100) + '%' }
+async function importPDF(file) {
+  $('#mcard').innerHTML = `<h2>Import drawings</h2><p class="note">${esc(file.name)}</p><p id="impM">Opening the drawing set…</p><div style="height:8px;background:#1e293b;border-radius:4px;overflow:hidden"><div id="impP" style="height:100%;width:2%;background:#38bdf8;transition:width .2s"></div></div><p></p><button class="b" id="mClose" style="width:100%">Cancel</button>`;
+  $('#modal').classList.add('on'); let stop = false; $('#mClose').onclick = () => { stop = true; closeModal() };
+  let pdf, R;
+  try {
+    const lib = await pdfjs(); pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    R = await readSet(pdf, lib.OPS, (m, f) => importBar(m, f));
+  } catch (e) { console.error(e); if (!stop) { $('#mcard').innerHTML = `<h2>Import drawings</h2><p>That PDF could not be read: ${esc(e.message || e)}</p><p class="note">Drawings exported from AutoCAD or Revit as PDF work best. Scanned drawings (pictures of paper) have no lines to read.</p><button class="b" id="mClose" style="width:100%">Close</button>`; $('#mClose').onclick = closeModal } return }
+  if (stop) return;
+  showImport(file, pdf, R);
+}
+function showImport(file, pdf, R) {
+  const detailed = R.plans.filter(s => !s.site && s.buildings?.length), list = [];
+  for (const s of R.plans) { const bs = s.buildings || [];
+    // the overall plan's small pieces are listed together, as one choice
+    if (s.site && detailed.length && bs.length > 1) { const all = { name: 'All walls on this sheet', ratio: bs[0].ratio, walls: bs.flatMap(b => b.walls), len: bs.reduce((t, b) => t + b.len, 0), bbox: bs.reduce((a, b) => ({ x0: Math.min(a.x0, b.bbox.x0), z0: Math.min(a.z0, b.bbox.z0), x1: Math.max(a.x1, b.bbox.x1), z1: Math.max(a.z1, b.bbox.z1) }), { x0: 1e9, z0: 1e9, x1: -1e9, z1: -1e9 }), parts: bs };
+      list.push({ s, b: all, on: false }); continue }
+    for (const b of bs) list.push({ s, b, on: s.site ? !detailed.length : true }) }
+  const L = R.levels || {}, roles = {}; for (const s of R.sheets) roles[s.role] = (roles[s.role] || 0) + 1;
+  const RN = { plan: 'floor plans', elevation: 'elevations', section: 'sections', foundation: 'foundation', roof: 'roof', services: 'services', site: 'site', other: 'other sheets' };
+  const row = (x, i) => { const o = x.b.walls.flatMap(w => w.openings), d = o.filter(q => q.kind === 'door').length, w = o.length - d;
+    return `<label class="f" style="display:flex;gap:8px;align-items:flex-start;text-transform:none"><input type="checkbox" data-i="${i}" ${x.on ? 'checked' : ''} style="width:auto;margin-top:3px"><span><b>${esc(x.b.name)}</b> <span class="note">1:${x.b.ratio}</span><br><span class="note">${x.b.walls.length} walls (${nf(x.b.len, 0)} m), ${d} doors, ${w} windows, ${nf(x.b.bbox.x1 - x.b.bbox.x0, 1)} × ${nf(x.b.bbox.z1 - x.b.bbox.z0, 1)} m${x.b.parts ? ', in ' + x.b.parts.length + ' pieces' : x.s.site ? '' : x.b.place ? ', placed on the site plan' : ', put to one side (not found on the site plan)'}</span></span></label>` };
+  const groups = R.plans.filter(s => s.buildings?.length).map(s => `<h3 class="mh">Sheet ${s.n}${s.no ? ' (' + esc(s.no) + ')' : ''}: ${esc(s.title || 'Plan')}${s.site ? ' — overall plan' : ''}</h3>` + list.map((x, i) => x.s === s ? row(x, i) : '').join('')).join('');
+  const none = !list.length;
+  $('#mcard').innerHTML = `<h2>Import drawings</h2><p class="note">${R.sheets.length} sheets read: ${Object.entries(roles).map(([k, n]) => n + ' ' + (RN[k] || k)).join(', ')}.</p>
+    ${none ? `<p>No walls could be found on the floor plans. Drawings exported from AutoCAD or Revit as PDF work best; scanned drawings have no lines to read.</p>` : groups}
+    ${detailed.length && R.plans.some(s => s.site) ? `<details><summary>Why is the overall plan unticked?</summary><p class="note">The same blocks are drawn in more detail on their own sheets, so those are used, and the overall plan is only used to put each block in its place on the site. Tick it if you want its walls as well.</p></details>` : ''}
+    ${none ? '' : `<div class="g2"><label class="f">Wall height (m)<input id="impH" value="${L.height ? r3(L.height) : 3}" inputmode="decimal"></label><label class="f">Floor above ground (m)<input id="impG" value="${L.floor ? r3(L.floor) : 0.15}" inputmode="decimal"></label></div>
+    ${L.height || L.floor ? `<details><summary>Where these came from</summary><p class="note">Read from the sections: floor level ${L.floor != null ? r3(L.floor) + ' m' : 'not found'}, top of wall ${L.bos != null ? r3(L.bos) + ' m' : 'not found'}. Change them if the drawings say otherwise.</p></details>` : ''}
+    <label class="f">Put it in<select id="impTo"><option value="new">A new project</option><option value="here">This storey of this project</option></select></label>
+    <label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impU" checked style="width:auto">Show the drawings faintly under the walls</label>
+    <button class="b p" id="impGo" style="width:100%">Build it</button><p></p>`}<button class="b" id="mClose" style="width:100%">Close</button>`;
+  $('#mClose').onclick = closeModal;
+  document.querySelectorAll('#mcard [data-i]').forEach(c => c.onchange = () => list[+c.dataset.i].on = c.checked);
+  if (none) return;
+  $('#impGo').onclick = async () => {
+    const chosen = list.filter(x => x.on).flatMap(x => x.b.parts ? x.b.parts.map(b => ({ s: x.s, b })) : [x]); if (!chosen.length) return toast('Tick at least one building');
+    const H = parseFloat($('#impH').value), G = parseFloat($('#impG').value); if (!(H >= 1.5 && H <= 20)) return toast('Please enter a sensible wall height'); if (!(G >= 0 && G <= 5)) return toast('Please enter a sensible floor height above ground');
+    const btn = $('#impGo'); btn.disabled = true; btn.textContent = 'Building…';
+    try { await buildFromImport(file, pdf, chosen, { H, G, to: $('#impTo').value, under: $('#impU').checked }) } catch (e) { console.error(e); toast('Could not build it: ' + (e.message || e)); btn.disabled = false; btn.textContent = 'Build it'; return }
+    closeModal();
+  };
+}
+async function buildFromImport(file, pdf, chosen, o) {
+  const B = toProject(chosen), name = file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
+  const fill = (lv) => {
+    const ids = {};
+    for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv, x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t }) }
+    for (const q of B.openings) if (ids[q.wall]) P.openings.push({ ...q, id: uid('O'), wall: ids[q.wall] });
+    for (const l of B.labels) P.draft.push({ id: uid('D'), lv, layer: 'anno', k: 'text', x: l.x, y: l.y, s: l.s, h: 0.8, rot: 0 });
+  };
+  if (o.to === 'new') { cloudSave(); P = norm(newProject(name || 'Imported drawings')); cur = P.levels[0].id; S = []; undoS = []; redoS = [];
+    P.levels[0].height = o.H; P.found = { ...(P.found || {}), gl: -o.G }; fill(cur); P.updated = Date.now(); changed() }
+  else edit('Drawings imported.', () => { const lv = level(P, cur); lv.height = o.H; P.found = { ...(P.found || {}), gl: -o.G }; fill(cur) });
+  UNDER = [];
+  if (o.under) for (const u of B.under) { try { UNDER.push({ ...u, img: await underImage(pdf, u.sheet, u.box) }) } catch (e) { console.warn(e) } }
+  UNDER.lv = cur; F.under = o.under;
+  fitPlan(); renderProps();
+  const n = B.openings.filter(q => q.kind === 'door').length;
+  toast(chosen.length + ' building' + (chosen.length > 1 ? 's' : '') + ' built: ' + B.walls.length + ' walls, ' + n + ' doors, ' + (B.openings.length - n) + ' windows');
+  log('Built from ' + file.name + '. Check the walls against the faint drawing underneath and fix anything it missed with the drawing tools.');
+}
+document.querySelectorAll('[data-act=imp]').forEach(b => b.onclick = () => $('#fPdf').click());
+$('#fPdf').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPDF(f) };
 
 /* ---------------- start ---------------- */
 

@@ -47,10 +47,11 @@ button{cursor:pointer}
   <span class="sp"></span>
   <div class="seg" role="group" aria-label="View"><button class="b" data-v="plan" aria-pressed="false">Plan</button><button class="b" data-v="split" aria-pressed="true">Plan + 3D</button><button class="b" data-v="3d" aria-pressed="false">3D</button></div>
   <button class="b" id="bFile">Save file</button>
+  <button class="b" data-act="imp" title="Build the building from a PDF drawing set">Import drawings</button>
   <button class="b" data-act="out">Print &amp; DXF</button>
   <button class="b g" id="bIfc">Export IFC</button>
   <a class="b" href="viewer.html" style="text-decoration:none">PDF & IFC viewer</a>
-  <input type="file" id="fOpen" accept=".keystone,.json" hidden><input type="file" id="fDxf" accept=".dxf,.dwg" hidden>
+  <input type="file" id="fOpen" accept=".keystone,.json" hidden><input type="file" id="fDxf" accept=".dxf,.dwg" hidden><input type="file" id="fPdf" accept=".pdf,application/pdf" hidden>
 </header>
 
 <style>
