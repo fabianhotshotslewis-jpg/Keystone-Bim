@@ -84,14 +84,14 @@ export function quantities(P) {
   for (const l of P.levels) q.slabArea += slabFor(P, l.id).reduce((s, r) => s + (r.x1 - r.x0) * (r.z1 - r.z0), 0);
   const pa = pts => Math.abs(pts.reduce((s, [x, y], i) => { const [x2, y2] = pts[(i + 1) % pts.length]; return s + x * y2 - x2 * y }, 0)) / 2;
   q.paveArea = 0; q.paveVol = 0; q.ramps = 0; q.rampVol = 0; q.roofArea = 0; q.roofVol = 0; q.railLen = 0; q.beamLen = q.beamVol = q.gbLen = q.gbVol = 0;
-  for (const a of P.pave || []) { const A = pa(a.pts) - (a.hole ? pa(a.hole) : 0), t = a.t ?? 0.15; if (a.kind === 'beam') { const L = Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]); if (a.ground) { q.gbLen += L; q.gbVol += L * a.w * a.d } else { q.beamLen += L; q.beamVol += L * a.w * (a.d - (a.over || 0)) } } else if (a.kind === 'rail') { q.railLen += Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]) } else if (a.kind === 'roof') { q.roofArea += A; q.roofVol += A * t } else if (a.kind === 'ramp') { q.ramps++; q.rampVol += A * t } else { q.paveArea += A; q.paveVol += A * t } }
+  for (const a of P.pave || []) { const A = pa(a.pts) - (a.hole ? pa(a.hole) : 0), t = a.t ?? 0.15; if (a.kind === 'beam') { const L = Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]); if (a.ground) { q.gbLen += L; q.gbVol += L * a.w * a.d } else { q.beamLen += L; q.beamVol += L * a.w * (a.d - (a.over || 0)) } } else if (a.kind === 'rail') { q.railLen += Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]) } else if (a.kind === 'roof') { q.roofArea += A; q.roofVol += A * t } else if (a.kind === 'ramp') { if (!a.side) q.ramps++; q.rampVol += A * t } else { q.paveArea += A; q.paveVol += A * t } }
   return q;
 }
 
 // ---- foundations worked out from the lowest storey's walls and columns ----
 export const FOUND0 = { on: true, fw: 0.6, fd: 0.25, gl: -0.15, depth: 0.9, pw: 1.2, pd: 0.3, blind: 0.05, part: false };
 export const foundSet = P => ({ ...FOUND0, ...(P.found || {}) });
-export const hasFooting = (P, w) => w.foot === true || (w.foot !== false && (w.type !== 'b100' || foundSet(P).part));
+export const hasFooting = (P, w) => w.foot === true || w.foot === 'own' || (w.foot !== false && (w.type !== 'b100' || foundSet(P).part));
 export function foundations(P) {
   const s = foundSet(P), lv = [...P.levels].sort((a, b) => a.elev - b.elev)[0], slabT = P.settings?.slabT || 0.15;
   const out = { s, lv: lv?.id, strips: [], pads: [], q: null }; if (!lv) return out;
@@ -102,13 +102,15 @@ export function foundations(P) {
     out.strips.push({ w, fw, fd, bot, top: bot + fd, len: e.len + 2 * ext, girth: wallLen(w), ux: e.ux, uy: e.uy,
       ax: e.ax - e.ux * ext, ay: e.ay - e.uy * ext, bx: e.bx + e.ux * ext, by: e.by + e.uy * ext });
   }
-  for (const c of P.columns.filter(c => c.lv === lv.id)) { const pw = c.pw ?? s.pw, pd = c.pd ?? s.pd; let net = pw * pw; for (const o of out.pads) { const w = (pw + o.pw) / 2 - Math.abs(o.c.x - c.x), h = (pw + o.pw) / 2 - Math.abs(o.c.y - c.y); if (w > 0 && h > 0) net -= Math.min(w, pw) * Math.min(h, pw) } out.pads.push({ c, pw, pd, net: Math.max(0, net), bot, top: bot + pd }) } // bases that run into each other are counted once
+  // on a hillside an upper block can stand on the ground itself: those walls and columns have footings under their own floor
+  for (const l of P.levels) if (l !== lv && P.walls.some(w => w.lv === l.id && w.foot === 'own')) for (const e of extendedWalls(P, l.id)) { const w = e.w; if (w.foot !== 'own') continue; const fw = w.fw ?? s.fw, fd = w.fd ?? s.fd, ext = Math.max(0, (fw - w.t) / 2), b = l.elev + s.gl - s.depth; out.strips.push({ w, fw, fd, bot: b, top: b + fd, e: l.elev, len: e.len + 2 * ext, girth: wallLen(w), ux: e.ux, uy: e.uy, ax: e.ax - e.ux * ext, ay: e.ay - e.uy * ext, bx: e.bx + e.ux * ext, by: e.by + e.uy * ext }) }
+  for (const c of P.columns.filter(c => c.lv === lv.id || c.foot === 'own')) { const e0 = level(P, c.lv)?.elev ?? lv.elev, bot = e0 + s.gl - s.depth; const pw = c.pw ?? s.pw, pd = c.pd ?? s.pd; let net = pw * pw; for (const o of out.pads) { const w = (pw + o.pw) / 2 - Math.abs(o.c.x - c.x), h = (pw + o.pw) / 2 - Math.abs(o.c.y - c.y); if (w > 0 && h > 0) net -= Math.min(w, pw) * Math.min(h, pw) } out.pads.push({ c, pw, pd, net: Math.max(0, net), bot, top: bot + pd, ...(c.lv !== lv.id ? { e: e0 } : {}) }) } // bases that run into each other are counted once
   const q = { girth: 0, stripConc: 0, stripBlind: 0, stripExc: 0, fwallArea: 0, fwallBelowGround: 0, pads: out.pads.length, padConc: 0, padExc: 0, padBlind: 0, stubVol: 0 };
   for (const t of out.strips) { q.girth += t.girth; q.stripConc += t.girth * t.fw * t.fd; q.stripBlind += t.girth * t.fw * s.blind; q.stripExc += t.girth * t.fw * (s.depth + s.blind);
-    q.fwallArea += t.girth * Math.max(0, lv.elev - slabT - t.top); q.fwallBelowGround += t.girth * t.w.t * Math.max(0, gz - t.top) }
-  for (const p of out.pads) { q.padConc += p.net * p.pd; q.padExc += p.net * (s.depth + s.blind); q.padBlind += p.net * s.blind; q.stubVol += colArea(p.c) * Math.max(0, lv.elev - slabT - p.top) }
+    q.fwallArea += t.girth * Math.max(0, (t.e ?? lv.elev) - slabT - t.top); q.fwallBelowGround += t.girth * t.w.t * Math.max(0, (t.e != null ? t.e + s.gl : gz) - t.top) }
+  for (const p of out.pads) { q.padConc += p.net * p.pd; q.padExc += p.net * (s.depth + s.blind); q.padBlind += p.net * s.blind; q.stubVol += colArea(p.c) * Math.max(0, (p.e ?? lv.elev) - slabT - p.top) }
   q.exc = q.stripExc + q.padExc; q.conc = q.stripConc + q.padConc; q.blind = q.stripBlind + q.padBlind;
-  q.backfill = Math.max(0, q.exc - q.conc - q.blind - q.fwallBelowGround - out.pads.reduce((a, p) => a + colArea(p.c) * Math.max(0, gz - p.top), 0));
+  q.backfill = Math.max(0, q.exc - q.conc - q.blind - q.fwallBelowGround - out.pads.reduce((a, p) => a + colArea(p.c) * Math.max(0, (p.e != null ? p.e + s.gl : gz) - p.top), 0));
   // type marks: identical sizes share a mark
   const tm = {}; let sf = 0, pf = 0;
   for (const t of out.strips) { const k = 's' + t.fw + 'x' + t.fd; t.mark = tm[k] ||= 'SF' + ++sf }

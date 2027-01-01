@@ -2,12 +2,14 @@
 // Reads every sheet's title, finds the floor plans, works out each one's real scale from its own dimensions,
 // finds the walls (heavy lines), windows (light lines in line with walls), doors and other openings, splits a
 // sheet into buildings, and places each building on the site by matching its room names with the overall plan.
-import { extract, weights, autoWeight, detect, findScale, readLevels, textItems, printedScale, parseLen } from './trace.js';
+import { weights, autoWeight, detect, findScale, readLevels, textItems, printedScale, parseLen } from './trace.js';
+import { extract, pageOf, rawOf, ROLE, mainViews, titles, share } from './views.js';
 import { fittings } from './fittings.js';
+import { beamSteel, TYPICAL, STEEL_ROWS } from './steel.js';
+import { joinPlans, settleOpenings, finishJoin, buildJoin, ownFeet } from './hill.js';
 import { fuse, register, runs } from './fuse.js';
 
 const PT = 0.0254 / 72;
-const ROLE = t => /FOUNDATION/i.test(t) ? 'foundation' : /ROOF/i.test(t) ? 'roof' : /ELEVATION/i.test(t) && !/PLAN/i.test(t.replace(/ELEVATION PLAN/i, '')) ? 'elevation' : /SECTION/i.test(t) && !/PLAN/i.test(t) ? 'section' : /ELECTRICAL|PLUMBING|DRAINAGE|LIGHTING|POWER/i.test(t) ? 'services' : /SITE/i.test(t) ? 'site' : /PLAN/i.test(t) ? 'plan' : 'other';
 
 export async function readSet(pdf, OPS, progress = () => { }) {
   const sheets = [];
@@ -20,20 +22,27 @@ export async function readSet(pdf, OPS, progress = () => { }) {
     if (!title) { const big = items.filter(i => /PLAN|ELEVATION|SECTION|DETAIL|SCHEDULE/i.test(i.s) && i.s.length < 50).sort((a, b) => b.h - a.h)[0]; title = big ? big.s : '' }
     title = title.replace(/\s+/g, ' ').trim();
     const no = (items.find(i => /^[AS]-?\d{2,3}$/.test(i.s) && i.x > vp.width * 0.8) || items.find(i => /^[A-Z]{1,3}[-.]?\d{1,3}(?:\.\d)?$/.test(i.s) && lab && Math.hypot(i.x - lab.x, i.y - lab.y) < 200) || {}).s || '';
+    const mv = mainViews(items), xMax = lab && lab.x > vp.width * 0.7 ? lab.x - 40 : Infinity; if (mv) { const V = share(await rawOf(page, OPS), items, vp, mv, xMax).filter(v => v.box.x1 > v.box.x0); if (V.length > 1) { for (const v of V) sheets.push({ n, title: v.s, no, role: v.role, items: items.filter(v.keep.item), vp, lab: null, keep: v.keep, box: v.box, ratio0: v.ratio, sheetTitle: title }); continue } }
+    const only = titles(items).filter(t => t.ratio >= 40); if (only.length === 1 && ROLE(title) === 'other' && ROLE(only[0].s) !== 'other') title = only[0].s;
     sheets.push({ n, title, no, role: ROLE(title), items, vp, lab });
   }
   const plans = sheets.filter(s => s.role === 'plan');
   let k = 0;
-  for (const s of plans) { progress('Finding walls on sheet ' + s.n + (s.title ? ' (' + s.title + ')' : ''), 0.35 + 0.55 * (k++ / Math.max(1, plans.length))); Object.assign(s, await analyse(await pdf.getPage(s.n), s, OPS)) }
+  for (const s of plans) { progress('Finding walls on sheet ' + s.n + (s.title ? ' (' + s.title + ')' : ''), 0.35 + 0.55 * (k++ / Math.max(1, plans.length))); Object.assign(s, await analyse(await pageOf(pdf, s), s, OPS)) }
   progress('Reading levels from the sections', 0.92);
   let levels = null; try { levels = levelsFrom(sheets) || await readLevels(pdf) } catch (e) { /* none */ }
   place(plans);
+  let J = null; try { J = joinPlans({ plans, sheets }) } catch (e) { console.warn('blocks', e) }
   // no overall plan, but one plan that holds the ground floor: that plan is the site
   let site = plans.find(s => s.site); if (!site) { const g = plans.filter(s => s._data && (s.buildings || []).some(b => !(b.floor > 0))), up = plans.filter(s => s._data && !g.includes(s)); if (g.length === 1 || g.length && !up.length && false) { site = g[0]; site.self = true; for (const b of site.buildings) b.place = b.floor > 0 ? null : { rot: 0, dx: 0, dz: 0, e: 0, n: 0, by: 'its own sheet' } } }
   const areas = site ? findAreas(site) : [];
-  const R = { sheets, plans, levels, areas };
+  const R = { sheets, plans, levels, areas, J };
   try { await fuse(pdf, OPS, R, analyse, progress) } catch (e) { console.warn('fuse', e) }
-  stack(plans);
+  if (J) { await finishJoin(J, R, async s => extract(await pageOf(pdf, s), OPS)); const LA = J.LS; J.A.LL = [J.A.place.dx, J.A.place.dz]; for (const b of [J.A, J.S, J.C]) if (b) { b.place = { ...b.place, dx: 0, dz: 0 }; settleOpenings(b, R.fused?.sizes || {}, b === J.C ? J.LU : LA) } ownFeet(J); J.site.site = false; R.levels = { ...(R.levels || {}), ...J.levels }; R.fused.join = { columns: J.columns, ...buildJoin(J) }; const say = (t, q) => R.fused.report.push({ t, sheets: q }), nm = { L: J.LB, U: J.UB }, q = R.fused.steel ||= { beams: {}, from: [] };
+    for (const k of ['L', 'U']) if (J.sizes[k]) { const b = beamSteel(sheets, ...J.sizes[k]); if (b) q.beams['Roof beam ' + J.sizes[k].map(v => Math.round(v * 1000)).join(' × ')] = { m: b.m, l: b.l } } const miss = ['col', 'colLink', 'pad', 'strip', 'stripT', 'wallV', 'wallH', 'beam', 'beamLink', 'lintel', 'lintelLink', 'roof', 'roofTop', 'chair'].filter(k => !q[k]); for (const k of miss) q[k] = TYPICAL[k]; q.roofDist ??= q.roof; q.assumed = miss.filter(k => !/^(chair|beam)/.test(k));
+    say((J.S ? J.C.name + ' set over the ' + J.S.name : J.C.name + ' set above the ' + J.A.name) + ' by its grid, with its floor ' + J.levels.floors.at(-1).toFixed(2) + ' m above the ' + J.A.name + ' floor', [J.site.n, J.up.n]); say(J.columns.length + ' columns on the grid lines, and roof beams between them' + (J.sizes.L || J.sizes.U ? ' (' + [...new Set([J.sizes.L, J.sizes.U].filter(Boolean).map(v => v.map(x => Math.round(x * 1000)).join(' × ')))].join(' and ') + ')' : ''), [J.site.n, J.up.n]); const rn = J.ramps.filter(b => !b.land).length; if (rn) say(rn + ' ramps and ' + (J.ramps.length - rn) + ' landings', [J.site.n, J.up.n]); if (q.assumed.length) say('Not found on the sheets, so typical bars are used. Check them in the steel settings: ' + q.assumed.map(k => (STEEL_ROWS.find(r => r[0] === k) || [0, k])[1].toLowerCase()).join(', '), []);
+    const un = [...new Set([J.A, J.S, J.C].filter(Boolean).flatMap(b => b.tags.map(t => t.s)))].filter(t => !R.fused.sizes[t]); if (un.length) say('No size found for ' + un.join(', ') + ', so ' + (un.length > 1 ? 'they are' : 'it is') + ' left out', []) }
+  if (!J) stack(plans);
   for (const s of plans) delete s._data;
   return R;
 }
@@ -66,21 +75,23 @@ function stack(plans) {
 
 export async function analyse(page, s, OPS) {
   const W = s.vp.width, H = s.vp.height, raw = await extract(page, OPS);
-  const box = { x0: 0, y0: 0, x1: W, y1: H };
+  const box = s.box ? { ...s.box } : { x0: 0, y0: 0, x1: W, y1: H };
   // the title block: cut off at its own border line where there is one
   if (s.lab) { const V = raw.segs.filter(g => Math.abs(g.x0 - g.x1) < 1 && Math.abs(g.y1 - g.y0) > H * 0.6 && g.x0 > W * 0.6 && g.x0 < s.lab.x + 2), L = raw.segs.filter(g => Math.abs(g.y0 - g.y1) < 1 && Math.abs(g.x1 - g.x0) > W * 0.6 && g.y0 > H * 0.6 && g.y0 < s.lab.y + 2), by = L.length ? Math.max(...L.map(g => g.y0)) : null;
     if (s.lab.x > W * 0.7 && (V.length || by == null)) box.x1 = s.lab.x - 15; else if (by != null && by < H * 0.97) box.y1 = by - 2; else if (s.lab.y > H * 0.7) box.y1 = s.lab.y - 15 }
   const data = { segs: raw.segs.filter(g => Math.hypot(g.x1 - g.x0, g.y1 - g.y0) < Math.max(W, H) * 0.45), arcs: raw.arcs, fills: raw.fills, all: raw.segs };
   const sc = await findScale(page, data, box);
-  const printed = printedScale(s.items);
-  const ratio = sc?.ratio || (printed ? +printed : null);
+  const printed = s.ratio0 || printedScale(s.items);
+  // dimension lines stop short at their arrows, which makes a drawing measure a little large: where the printed scale is that close, it is right
+  const near = r => r && printed && Math.abs(r / printed - 1) < 0.12 && r > printed ? +printed : r;
+  const ratio = near(sc?.ratio) || (printed ? +printed : null);
   if (!ratio) return { ratio: null, groups: [], box, why: 'no scale found' };
   const mpu = ratio * PT;
   let buildings = scan(s, data, box, mpu);
   // each drawing on a sheet can have its own scale (viewports at different sizes): check every building against its own dimensions
   const out = [];
   for (const b of buildings) {
-    const own = await findScale(page, data, b.sheetBox);
+    const own = await findScale(page, data, b.sheetBox); if (own) own.ratio = near(own.ratio);
     if (own && Math.abs(own.ratio / ratio - 1) > 0.08) {
       // read at the sheet's scale but drawn at its own: resize everything it found
       const k = own.ratio / ratio;
@@ -102,7 +113,16 @@ export async function analyse(page, s, OPS) {
   return { ratio, scaleFrom: sc ? 'dimensions (' + sc.agree + ' of ' + sc.of + ' agree)' : 'printed scale', mpu, wallW, box, buildings, origin: { x: ox, y: oy }, _data: data };
 }
 
+// blockwork and hatching drawn inside walls: short lines that run from one face of a wall to the other, part way along both. They say what the
+// wall is made of, not where walls are. Returns the lines without them, or the lines as they were where a drawing has hardly any.
+export function noFilling(segs, mpu, least = 60) {
+  const E = 0.012 / mpu, cell = 0.5 / mpu, G = new Map(), long = []; for (const g of segs) { const L = Math.hypot(g.x1 - g.x0, g.y1 - g.y0); if (L * mpu < 0.45) continue; const ux = (g.x1 - g.x0) / L, uy = (g.y1 - g.y0) / L; if (Math.min(Math.abs(ux), Math.abs(uy)) > 0.02) continue; const o = { g, L, ux, uy }; long.push(o); const n = Math.ceil(L / cell); for (let i = 0; i <= n; i++) { const k = Math.floor((g.x0 + (g.x1 - g.x0) * i / n) / cell) + ',' + Math.floor((g.y0 + (g.y1 - g.y0) * i / n) / cell), l = G.get(k) || G.set(k, []).get(k); if (l[l.length - 1] !== o) l.push(o) } }
+  const on = (x, y, vx, vy) => { const i = Math.floor(x / cell), j = Math.floor(y / cell); let b = null; for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) for (const o of G.get((i + u) + ',' + (j + v)) || []) { if (Math.abs(o.ux * vx + o.uy * vy) > 0.9) continue; const s = (x - o.g.x0) * o.ux + (y - o.g.y0) * o.uy, d = Math.abs(-(x - o.g.x0) * o.uy + (y - o.g.y0) * o.ux); if (d < E && s > 0.07 / mpu && s < o.L - 0.07 / mpu) b = o } return b };
+  const out = [], keep = segs.filter(g => { const dx = g.x1 - g.x0, dy = g.y1 - g.y0, L = Math.hypot(dx, dy), m = L * mpu; if (m > 0.42 || m < 0.02) return true; const a = on(g.x0, g.y0, dx / L, dy / L), b = a && on(g.x1, g.y1, dx / L, dy / L); if (!b || a === b || Math.abs(a.ux * b.ux + a.uy * b.uy) < 0.9) return true; out.push(g); return false });
+  if (globalThis.DBF) console.log('filling', out.length, segs.length); return out.length >= Math.max(least, segs.length * 0.008) ? keep : segs;
+}
 function scan(s, data, box, mpu, minLen = 12) {
+  const full = data.segs; data = { ...data, segs: noFilling(data.segs, mpu) };
   const ws = weights(data, box, mpu);
   const ox = box.x0, oy = box.y0, toM = (x, y) => ({ x: (x - ox) * mpu, z: (y - oy) * mpu });
   // every line weight that pairs up at wall thickness; on each wall line the heaviest pieces are wall, lighter ones in line are glazing
@@ -451,12 +471,13 @@ export function toProject(chosen, opts = {}) {
     const o = b.origin || { x: 0, y: 0 }, P = T((b.sheetBox.x0 - o.x) * b.mpu, (b.sheetBox.y0 - o.y) * b.mpu), rot = b.place ? b.place.rot : 0;
     out.under.push({ sheet: s.n, box: b.sheetBox, mpu: b.mpu, x: r3(P.x), y: r3(P.z), rot, floor: b.floor || 0, w: (b.sheetBox.x1 - b.sheetBox.x0) * b.mpu, h: (b.sheetBox.y1 - b.sheetBox.y0) * b.mpu });
   }
-  const fu = opts.fused;
+  const fu = opts.fused; if (fu?.join) out.join = { pave: fu.join.pave, land: fu.join.land, grade: fu.join.grade };
   if (fu?.fix) for (const q of fu.fix) if (chosen.some(({ b }) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), r = T(b.bbox.x1, b.bbox.z1); return q.x > Math.min(p.x, r.x) - 5 && q.x < Math.max(p.x, r.x) + 5 && q.y > Math.min(p.z, r.z) - 5 && q.y < Math.max(p.z, r.z) + 5 })) (out.fix ||= []).push({ ...q });
   if (fu) { const inB = (b, x, z) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), q = T(b.bbox.x1, b.bbox.z1); return x > Math.min(p.x, q.x) - 0.8 && x < Math.max(p.x, q.x) + 0.8 && z > Math.min(p.z, q.z) - 0.8 && z < Math.max(p.z, q.z) + 0.8 };
     const drawn = out.columns || []; out.columns = fu.columns.filter(c => chosen.some(({ b }) => inB(b, c.x, c.z))).map(c => ({ x: r3(c.x), y: r3(c.z), s: c.s })); for (const c of drawn) if (!out.columns.some(o => (o.floor || 0) === c.floor && Math.hypot(o.x - c.x, o.y - c.y) < 0.6)) out.columns.push(c);
     for (const c of fu.stiff || []) if (chosen.some(({ b }) => inB(b, c.x, c.z))) out.columns.push({ x: r3(c.x), y: r3(c.z), s: c.s, sh: c.sh, ...(c.pw ? { pw: c.pw } : {}), ...(c.pd ? { pd: c.pd } : {}) });
-    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails; out.railing = fu.railing || null; out.ceiling = fu.ceiling || null; out.steel = fu.steel || null;
+    if (fu.join) out.columns = [...fu.join.columns.map(c => ({ x: c.x, y: c.z, s: c.s, floor: c.floor, ...(c.own ? { own: true } : {}) })), ...out.columns.filter(c => c.sh)];
+    const whole = !fu.join && placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails; out.railing = fu.railing || null; out.ceiling = fu.ceiling || null; out.steel = fu.steel || null;
     out.beams = whole ? fu.beams || [] : []; out.gbeams = (fu.gbeams || []).filter(g => chosen.some(({ b }) => inB(b, (g.p[0] + g.q[0]) / 2, (g.p[1] + g.q[1]) / 2)));
     // outside ramps run from the ground up to the corridor, or to room level at an entrance; the entrance handrail stops either side
     out.cuts = whole ? fu.cuts || [] : [];

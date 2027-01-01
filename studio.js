@@ -1123,8 +1123,8 @@ function build3D() {
   if (deep && foundSet(P).on !== false) {
     const FD = foundations(P), lv0 = lvs[0], us = lv0.elev - (P.settings.slabT || 0.15);
     for (const t of FD.strips) { const ry = -Math.atan2(t.uy, t.ux), L = D(t.bx - t.ax, t.by - t.ay); add(new THREE.BoxGeometry(L, t.fd, t.fw), isSel('wall', t.w.id) ? M.sel : M.rc, (t.ax + t.bx) / 2, t.bot + t.fd / 2, (t.ay + t.by) / 2, ry, { k: 'wall', id: t.w.id }) }
-    for (const e of extendedWalls(P, lv0.id)) { const t = FD.strips.find(x => x.w === e.w); if (!t || us - t.top < 0.01) continue; add(new THREE.BoxGeometry(e.len, us - t.top, e.w.t), M.fwall, (e.ax + e.bx) / 2, t.top + (us - t.top) / 2, (e.ay + e.by) / 2, -Math.atan2(e.uy, e.ux), { k: 'wall', id: e.w.id }) }
-    for (const p of FD.pads) { add(new THREE.BoxGeometry(p.pw, p.pd, p.pw), isSel('col', p.c.id) ? M.sel : M.rc, p.c.x, p.bot + p.pd / 2, p.c.y, 0, { k: 'col', id: p.c.id }); if (us - p.top > 0.01) for (const [x0, y0, x1, y1] of colLegs(p.c)) add(new THREE.BoxGeometry(x1 - x0 + (p.c.sh ? 0.01 : 0), us - p.top, y1 - y0 + (p.c.sh ? 0.01 : 0)), M.col, (x0 + x1) / 2, p.top + (us - p.top) / 2, (y0 + y1) / 2, 0, { k: 'col', id: p.c.id }) }
+    for (const e of P.levels.flatMap(l => extendedWalls(P, l.id))) { const t = FD.strips.find(x => x.w === e.w), us = (t?.e ?? lv0.elev) - (P.settings.slabT || 0.15); if (!t || us - t.top < 0.01) continue; add(new THREE.BoxGeometry(e.len, us - t.top, e.w.t), M.fwall, (e.ax + e.bx) / 2, t.top + (us - t.top) / 2, (e.ay + e.by) / 2, -Math.atan2(e.uy, e.ux), { k: 'wall', id: e.w.id }) }
+    for (const p of FD.pads) { const us = (p.e ?? lv0.elev) - (P.settings.slabT || 0.15); add(new THREE.BoxGeometry(p.pw, p.pd, p.pw), isSel('col', p.c.id) ? M.sel : M.rc, p.c.x, p.bot + p.pd / 2, p.c.y, 0, { k: 'col', id: p.c.id }); if (us - p.top > 0.01) for (const [x0, y0, x1, y1] of colLegs(p.c)) add(new THREE.BoxGeometry(x1 - x0 + (p.c.sh ? 0.01 : 0), us - p.top, y1 - y0 + (p.c.sh ? 0.01 : 0)), M.col, (x0 + x1) / 2, p.top + (us - p.top) / 2, (y0 + y1) / 2, 0, { k: 'col', id: p.c.id }) }
   }
   if (v3s.steel && !walk) drawSteel(ci, lvs);
   const bb = new THREE.Box3().setFromObject(grp);
@@ -1394,14 +1394,14 @@ function drawPave() {
     cx.beginPath(); for (const ring of [a.pts, a.hole].filter(Boolean)) ring.forEach((p, i) => { const [x, y] = W2S(p[0], p[1]); i ? cx.lineTo(x, y) : cx.moveTo(x, y) }), cx.closePath();
     cx.fillStyle = PLOT ? (a.kind === 'ramp' ? '#e5e5e5' : '#f2f2f2') : sel ? '#4a3b17' : a.kind === 'ramp' ? (hv ? '#3b4a60' : '#334155') : (hv ? '#273449' : '#1c2636'); cx.fill('evenodd');
     cx.strokeStyle = PLOT ? '#000000' : sel ? '#fbbf24' : '#64748b'; cx.lineWidth = PLOT ? 0.35 * U() : sel ? 2 : 1; cx.stroke();
-    if (a.kind === 'ramp') { const lo = { x: (a.pts[0][0] + a.pts[1][0]) / 2, y: (a.pts[0][1] + a.pts[1][1]) / 2 }, hi = { x: (a.pts[2][0] + a.pts[3][0]) / 2, y: (a.pts[2][1] + a.pts[3][1]) / 2 };
+    if (a.kind === 'ramp' && !a.side) { const lo = { x: (a.pts[0][0] + a.pts[1][0]) / 2, y: (a.pts[0][1] + a.pts[1][1]) / 2 }, hi = { x: (a.pts[2][0] + a.pts[3][0]) / 2, y: (a.pts[2][1] + a.pts[3][1]) / 2 };
       const L = D(hi.x - lo.x, hi.y - lo.y) || 1, ux = (hi.x - lo.x) / L, uy = (hi.y - lo.y) / L, A = W2S(lo.x + ux * 0.25, lo.y + uy * 0.25), B = W2S(hi.x - ux * 0.25, hi.y - uy * 0.25), hw = 0.3 * cam.s;
       cx.strokeStyle = PLOT ? '#000000' : sel ? '#fbbf24' : '#cbd5e1'; cx.lineWidth = PLOT ? 0.35 * U() : 1.5; cx.beginPath(); cx.moveTo(A[0], A[1]); cx.lineTo(B[0], B[1]);
       cx.moveTo(B[0] - ux * hw - uy * hw * 0.6, B[1] - uy * hw + ux * hw * 0.6); cx.lineTo(B[0], B[1]); cx.lineTo(B[0] - ux * hw + uy * hw * 0.6, B[1] - uy * hw - ux * hw * 0.6); cx.stroke();
       const sl = rampSlope(a), [mx, my] = W2S((lo.x + hi.x) / 2, (lo.y + hi.y) / 2), fs = Math.max(9, Math.min(13, 0.32 * cam.s));
-      if (L * cam.s > 40) { cx.save(); cx.translate(mx, my); let r = Math.atan2(uy, ux); if (r > Math.PI / 2 || r <= -Math.PI / 2) r += Math.PI; cx.rotate(r); cx.fillStyle = PLOT ? '#000000' : '#f1f5f9'; cx.font = '600 ' + fs + 'px Inter, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'bottom';
+      if (L * cam.s > 40 && !a.side) { cx.save(); cx.translate(mx, my); let r = Math.atan2(uy, ux); if (r > Math.PI / 2 || r <= -Math.PI / 2) r += Math.PI; cx.rotate(r); cx.fillStyle = PLOT ? '#000000' : '#f1f5f9'; cx.font = '600 ' + fs + 'px Inter, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'bottom';
         cx.fillText('RAMP UP' + (sl.n ? ' 1:' + Math.round(sl.n) : ''), 0, -4); cx.restore() } }
-    else if (!PLOT && cam.s > 4) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of a.hole || a.pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y) }
+    else if (!PLOT && cam.s > 4 && !a.side) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of a.hole || a.pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y) }
       if (!a.hole) { const [sx, sy] = W2S((x0 + x1) / 2, (y0 + y1) / 2); cx.fillStyle = '#94a3b8'; cx.font = '600 12px Inter, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText((a.name || 'Paving') + ' · ' + nf(a.top) + ' m', sx, sy) } }
   }
 }
@@ -1709,7 +1709,7 @@ function openLibrary() { const mine = libMine(), all = [...mine.map(i => ({ ...i
 document.querySelectorAll('[data-act=lib]').forEach(b => b.onclick = openLibrary);
 
 /* ---------------- the drawing kept with the project ---------------- */
-const IMPORT_V = 13; // raise when the reading of drawings improves: projects read by an older version are offered a rebuild
+const IMPORT_V = 14; // raise when the reading of drawings improves: projects read by an older version are offered a rebuild
 const pdfDB = () => new Promise((ok, no) => { const q = indexedDB.open('ks2-drawings', 1); q.onupgradeneeded = () => q.result.createObjectStore('pdf'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error) });
 async function pdfStore(mode, fn) { const db = await pdfDB(); try { return await new Promise((ok, no) => { const t = db.transaction('pdf', mode), q = fn(t.objectStore('pdf')); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error) }) } finally { db.close() } }
 async function keepDrawing(id, file) { try { await pdfStore('readwrite', s => s.put({ name: file.name, buf: file._buf }, id)); return true } catch (e) { console.warn('keep drawing', e); return false } }
@@ -1798,7 +1798,7 @@ function showImport(file, pdf, R) {
     ${L.height || L.floor ? `<details><summary>Where these came from</summary><p class="note">Read from the sections: floor level ${L.floor != null ? r3(L.floor) + ' m' : 'not found'}, top of wall ${L.bos != null ? r3(L.bos) + ' m' : 'not found'}. Change them if the drawings say otherwise.</p></details>` : ''}
     ${(R.areas || []).map((A, i) => `<label class="f" style="display:flex;gap:8px;align-items:flex-start;text-transform:none"><input type="checkbox" data-ar="${i}" checked style="width:auto;margin-top:3px"><span><b>${esc(A.name)}</b><br><span class="note">${nf(A.rect.x1 - A.rect.x0, 1)} × ${nf(A.rect.z1 - A.rect.z0, 1)} m concrete${A.ramps.length ? ' with ' + A.ramps.length + ' ramp' + (A.ramps.length > 1 ? 's' : '') : ''}, and the walkway between it and the blocks</span></span></label>`).join('')}
     ${(R.areas || []).length ? `<details><summary>How the open area's levels are set</summary><p class="note">The open area is put at ground level. The walkway around it is put at the corridor level written on the details. If there isn't one, it is raised by the height its ramps climb (ramp length ÷ 12, the usual slope). Click the paving or a ramp afterwards to change its levels or thickness.</p></details>` : ''}
-    ${R.fused?.roof ? `<label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impR" checked style="width:auto">Use the roof from the roof plan</label>` : ''}
+    ${R.fused?.roof || R.fused?.join ? `<label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impR" checked style="width:auto">Use the roof from the roof plan</label>` : ''}
     ${R.fused?.report?.length ? `<details open><summary>What the other sheets added</summary><ul class="note" style="margin:6px 0 0;padding-left:18px">${R.fused.report.map(q => `<li>${esc(q.t)}${q.sheets.length ? ' (sheet' + (q.sheets.length > 1 ? 's ' : ' ') + q.sheets.join(', ') + ')' : ''}</li>`).join('')}</ul></details>` : ''}
     <label class="f">Put it in<select id="impTo"><option value="new">A new project</option><option value="here">This storey of this project</option></select></label>
     <label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impU" style="width:auto">Show the drawings faintly under the walls</label>
@@ -1821,18 +1821,19 @@ function trimUnderBeams(lv, H) { const bs = P.pave.filter(a => a.lv === lv && a.
     for (const b of bs) { const [p, q] = b.pts, bl = D(q[0] - p[0], q[1] - p[1]); if (bl < 0.1 || Math.abs((q[0] - p[0]) / bl * uy - (q[1] - p[1]) / bl * ux) > 0.02) continue; if (Math.abs(-(p[0] - w.x1) * uy + (p[1] - w.y1) * ux) > b.w / 2 + 0.12) continue; const s = (p[0] - w.x1) * ux + (p[1] - w.y1) * uy, e = (q[0] - w.x1) * ux + (q[1] - w.y1) * uy; iv.push([Math.max(0, Math.min(s, e) - 0.25), Math.min(L, Math.max(s, e) + 0.25), b.d - b.over]) }
     iv.sort((a, b) => a[0] - b[0]); let c = 0, e = 0, drop = 9; for (const [a, b, d] of iv) if (b > e) { c += b - Math.max(a, e); e = b; drop = Math.min(drop, d) } if (c > 0.97 * L && drop < 1) w.h = r3(H - drop) } }
 // the storeys a drawing set needs: the one it goes on, and one above it for every upper floor plan
-function floorsFor(B, lv, o) { const top = Math.max(0, ...B.walls.map(w => w.floor || 0)), out = [lv], L = o.levels || {}, l0 = level(P, lv), sT = P.settings.slabT || 0.15; for (let f = 1; f <= top; f++) { const below = level(P, out[f - 1]), z = L.floors?.[f] != null ? l0.elev + L.floors[f] : below.elev + below.height + sT; let l = P.levels.find(q => Math.abs(q.elev - z) < 0.6 && q.id !== below.id && q.elev > below.elev); if (!l) { const next = L.floors?.[f + 1]; l = { id: uid('L'), name: ['', 'First floor', 'Second floor', 'Third floor', 'Fourth floor'][f] || 'Floor ' + f, elev: r3(z), height: r3(next != null ? next - L.floors[f] - sT : f === top && L.topHeight > 1.8 ? L.topHeight : o.H) }; P.levels.push(l) } out.push(l.id) } return out }
+function floorsFor(B, lv, o) { const top = Math.max(0, ...B.walls.map(w => w.floor || 0)), out = [lv], L = o.levels || {}, l0 = level(P, lv), sT = P.settings.slabT || 0.15; for (let f = 1; f <= top; f++) { const below = level(P, out[f - 1]), z = L.floors?.[f] != null ? l0.elev + L.floors[f] : below.elev + below.height + sT; let l = P.levels.find(q => Math.abs(q.elev - z) < 0.6 && q.id !== below.id && q.elev > below.elev); if (!l) { const next = L.floors?.[f + 1]; l = { id: uid('L'), name: L.names?.[f] || ['', 'First floor', 'Second floor', 'Third floor', 'Fourth floor'][f] || 'Floor ' + f, elev: r3(z), height: r3(next != null ? next - L.floors[f] - sT : f === top && L.topHeight > 1.8 ? L.topHeight : o.H) }; P.levels.push(l) } out.push(l.id) } return out }
 function fillFrom(B, lv, o, from) {
   const name = String(from || '').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
   const ids = {}, lvs = floorsFor(B, lv, o), at = q => lvs[q.floor || 0] || lv, clean = ({ floor, ...q }) => q;
-  for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv: at(w), x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t, ...(w.foot != null ? { foot: w.foot } : {}) }) }
+  for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv: at(w), x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t, ...(w.hh ? { h: w.hh } : {}), ...(w.foot != null ? { foot: w.foot } : {}) }) }
   for (const q of B.openings) if (ids[q.wall]) P.openings.push({ ...q, id: uid('O'), wall: ids[q.wall] });
   P.fix ||= []; for (const q of B.fix || []) { const { floor, ...z } = q; P.fix.push({ id: uid('F'), lv: at(q), ...z, w: r3(z.w), d: r3(z.d) }) }
-  for (const c of B.columns || []) P.columns.push({ id: uid('C'), lv: at(c), x: c.x, y: c.y, s: c.s, ...(c.sh ? { sh: c.sh, ...(c.pw ? { pw: c.pw } : {}), ...(c.pd ? { pd: c.pd } : {}) } : {}) });
+  for (const c of B.columns || []) P.columns.push({ id: uid('C'), lv: at(c), x: c.x, y: c.y, s: c.s, ...(c.own ? { foot: 'own' } : {}), ...(c.sh ? { sh: c.sh, ...(c.pw ? { pw: c.pw } : {}), ...(c.pd ? { pd: c.pd } : {}) } : {}) });
   const pv = q => P.pave.push({ id: uid('A'), lv, ...q }), sT = B.roof?.t || 0.15;
   if (o.roof) for (const b of B.beams || []) pv({ kind: 'beam', name: b.mark, pts: [b.p.map(r3), b.q.map(r3)], w: b.w, d: b.d, top: r3(o.H + sT), over: sT });
   for (const g of B.gbeams || []) pv({ kind: 'beam', ground: true, name: 'Ground beam', pts: [g.p.map(r3), g.q.map(r3)], w: g.w, d: g.d, top: r3(-o.G - (B.found?.depth ?? 0.9) + g.d) });
   for (const r of B.ramps || []) pv({ kind: 'ramp', name: r.entrance ? 'Entrance ramp' : 'Ramp', pts: r.pts, w: r.w, low: -o.G, high: r.entrance ? 0 : r3(-o.G + Math.min(B.corridor ?? o.G, o.G)), t: 0.15 });
+  if (B.join) { const J = B.join; for (const a of J.pave) { const { floor, ...q } = a; if (q.kind === 'roof' && !o.roof || q.kind === 'beam' && !o.roof) continue; pv({ lv: lvs[floor || 0] || lv, ...q }) } if (o.roof) P.settings.roofSlab = false; (J.grade || []).forEach((g, f) => { const l = level(P, lvs[f]); if (g && l) l.grade = g }); if (J.land) P.terrain = J.land }
   const RL = B.railing ? { h: B.railing.h, bars: B.railing.n } : { h: 0.9 };
   for (const q of B.erails || []) pv({ kind: 'rail', name: 'Entrance handrail', pts: q, base: 0, ...RL });
   if (o.roof) trimUnderBeams(lv, o.H);
@@ -1852,7 +1853,7 @@ function fillFrom(B, lv, o, from) {
   for (const c of B.cuts || []) { const a = c.vert ? [c.v, c.a] : [c.a, c.v], b = c.vert ? [c.v, c.b] : [c.b, c.v], fw = (b[0] - a[0]) * -c.look[1] + (b[1] - a[1]) * c.look[0] > 0; P.sections.push({ id: uid('S'), name: c.name, a: (fw ? a : b).map(r3), b: (fw ? b : a).map(r3), look: c.look, far: 12, sheet: c.from || c.sheet }) }
 }
 async function buildFromImport(file, pdf, chosen, o) {
-  const B = toProject(chosen, { areas: o.areas, fused: o.fused }), F0 = B.found || {}, FS = { ...(F0.fw ? { fw: F0.fw } : {}), ...(F0.fd ? { fd: F0.fd, pd: F0.pd } : {}), ...(F0.pw ? { pw: F0.pw } : {}), ...(F0.depth ? { depth: F0.depth } : {}) }, name = file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
+  const B = toProject(chosen, { areas: o.areas, fused: o.fused }), F0 = B.found || {}, FS = { ...(F0.fw ? { fw: F0.fw } : {}), ...(F0.fd ? { fd: F0.fd, ...(F0.pd ? { pd: F0.pd } : {}) } : {}), ...(F0.pw ? { pw: F0.pw } : {}), ...(F0.depth ? { depth: F0.depth } : {}) }, name = file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
   if (o.to === 'new') { cloudSave(); P = norm(newProject(name || 'Imported drawings')); cur = P.levels[0].id; F.view = null; F.found = false; F.lit = false; S = []; undoS = []; redoS = []; fitted = false;
     if (B.found?.hard) P.settings.hard = B.found.hard; P.levels[0].height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fillFrom(B, cur, o, file.name); P.updated = Date.now(); changed() }
   else edit('Drawings imported.', () => { const lv = level(P, cur); lv.height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fillFrom(B, cur, o, file.name) });
