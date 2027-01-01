@@ -1,4 +1,4 @@
-// KEYSTONE BIM — turn a set of PDF drawings into a building.
+// KRONOS BIM — turn a set of PDF drawings into a building.
 // Reads every sheet's title, finds the floor plans, works out each one's real scale from its own dimensions,
 // finds the walls (heavy lines), windows (light lines in line with walls), doors and other openings, splits a
 // sheet into buildings, and places each building on the site by matching its room names with the overall plan.

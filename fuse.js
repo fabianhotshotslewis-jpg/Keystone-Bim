@@ -1,4 +1,4 @@
-// KEYSTONE BIM — bring every sheet of a drawing set together into one building.
+// KRONOS BIM — bring every sheet of a drawing set together into one building.
 // Floor plans give the walls. Each other sheet is lined up with them and adds or corrects what it shows:
 // overall plan (exact position and size of each block), foundation plans (footings, columns, walls missed on the floor
 // plan), roof plan (roof outline and the open court in it), sections and details (levels, footing sizes, corridor level,

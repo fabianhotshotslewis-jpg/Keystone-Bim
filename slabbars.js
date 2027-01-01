@@ -1,4 +1,4 @@
-// KEYSTONE — slab steel plans. A heavy line is a bar drawn at its true length (broken into dashes when it is a top bar over a support);
+// KRONOS — slab steel plans. A heavy line is a bar drawn at its true length (broken into dashes when it is a top bar over a support);
 // a thin line across it, marked with a small ring where they meet, shows how far along the slab that bar is repeated.
 const r3 = v => Math.round(v * 1000) / 1000, med = a => { const s = [...a].sort((p, q) => p - q); return s[s.length >> 1] };
 const dark = c => { const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(c || ''); return m && m.slice(1).every(v => parseInt(v, 16) < 90) };

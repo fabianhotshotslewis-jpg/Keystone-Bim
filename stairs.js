@@ -1,4 +1,4 @@
-// KEYSTONE — stairs. A stair is kept as its outline (first two corners are the two ends of its bottom step) with its width, going, number of
+// KRONOS — stairs. A stair is kept as its outline (first two corners are the two ends of its bottom step) with its width, going, number of
 // risers and the two levels it joins. Everything else, the steps, landings, soffit and rails, is worked out from those, so moving, turning or
 // mirroring the outline moves the whole stair. Forms: I straight, L with a quarter landing, U with a half landing. No DOM.
 const r3 = v => Math.round(v * 1000) / 1000;

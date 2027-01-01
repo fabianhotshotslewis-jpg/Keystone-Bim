@@ -1,4 +1,4 @@
-// KEYSTONE — DXF (AutoCAD exchange) writer and reader. Plain functions, no DOM.
+// KRONOS — DXF (AutoCAD exchange) writer and reader. Plain functions, no DOM.
 // Writer takes simple primitives in plan coordinates (metres, y down) and writes an R12 ASCII DXF (metres, y up).
 // Reader returns raw entities in DXF coordinates (y up, file units) for the studio to convert.
 

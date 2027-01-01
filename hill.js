@@ -1,4 +1,4 @@
-// KEYSTONE — several blocks drawn together at different heights, such as a building stepping up a hillside. One plan shows the lower floor with
+// KRONOS — several blocks drawn together at different heights, such as a building stepping up a hillside. One plan shows the lower floor with
 // everything on the ground, another shows the floor above it and the roofs it looks down on. Each block has its own grid of letters and numbers;
 // the grids place the sheets over one another, tell which walls belong to which block, and where its columns stand.
 import { RW0, gableRoof } from './retain.js';

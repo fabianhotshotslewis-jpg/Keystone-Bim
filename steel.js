@@ -1,4 +1,4 @@
-// KEYSTONE — reinforcement. readSteel() picks up bar notes from the details of a drawing set; barsOf() turns a project's bar
+// KRONOS — reinforcement. readSteel() picks up bar notes from the details of a drawing set; barsOf() turns a project's bar
 // sizes into bars in the right places; steelSchedule() adds them up. No DOM, no three.js.
 import { wallParts, RWBARS } from './retain.js';
 import { foundations, foundSet, extendedWalls, openingsOf, wallH, slabFor, level, colPts, colLegs } from './model.js';

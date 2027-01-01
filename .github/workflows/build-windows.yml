@@ -24,5 +24,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: win-${{ github.run_number }}
-          name: KEYSTONE BIM Windows build ${{ github.run_number }}
+          name: KRONOS BIM Windows build ${{ github.run_number }}
           files: desktop/dist/*.exe

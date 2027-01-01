@@ -1,9 +1,11 @@
 <!DOCTYPE html>
 <html lang="en">
+<!-- Was called KEYSTONE. Keep this word: copies already installed check for it before they accept an update. -->
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KEYSTONE BIM</title>
+<link rel="icon" type="image/png" href="icons/mark.png">
+<title>KRONOS BIM</title>
 <meta name="claude:search" content="A BIM design studio for drawing buildings: draw walls, rooms, doors, windows and columns on a plan with snapping and typed lengths, see the building in 3D as you draw, add storeys, and export an IFC model. Dark CAD-style workspace with a tool rail, plan and 3D views side by side, a properties panel and a command line, similar to AutoCAD or Revit.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -39,7 +41,7 @@ button{cursor:pointer}
 #pname{background:var(--pan);border:1px solid var(--line);border-radius:8px;padding:6px 8px;width:220px;font-weight:600}
 </style>
 <header class="top">
-  <div class="brand"><svg width="30" height="30" viewBox="0 0 36 36" aria-hidden="true"><path d="M6 30 L13 6 H23 L30 30 Z" fill="#fbbf24"/><path d="M14.5 30 L17 18 H19 L21.5 30 Z" fill="#0d1320"/><path d="M13 6 H23 L21.6 11 H14.4 Z" fill="#fff"/></svg><div><b>KEYSTONE</b><small>BIM design studio</small></div></div>
+  <div class="brand"><img src="icons/mark.png" width="32" height="32" alt="" style="display:block"><div><b>KRONOS</b><small>BIM design studio</small></div></div>
   <input id="pname" aria-label="Project name" value="New project">
   <button class="b" id="bNew">New</button>
   <button class="b" id="bOpen">Projects</button>
@@ -51,7 +53,7 @@ button{cursor:pointer}
   <button class="b" data-act="out">Print &amp; DXF</button>
   <button class="b g" id="bIfc">Export IFC</button>
   <a class="b" href="viewer.html" style="text-decoration:none">PDF & IFC viewer</a>
-  <input type="file" id="fOpen" accept=".keystone,.json" hidden><input type="file" id="fDxf" accept=".dxf,.dwg" hidden><input type="file" id="fPdf" accept=".pdf,application/pdf" hidden>
+  <input type="file" id="fOpen" accept=".kronos,.keystone,.json" hidden><input type="file" id="fDxf" accept=".dxf,.dwg" hidden><input type="file" id="fPdf" accept=".pdf,application/pdf" hidden>
 </header>
 
 <style>

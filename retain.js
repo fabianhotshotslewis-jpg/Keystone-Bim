@@ -1,4 +1,4 @@
-// KEYSTONE — masonry retaining walls, and frames made of many small members (a timber roof on pipe posts). No DOM, no three.js.
+// KRONOS — masonry retaining walls, and frames made of many small members (a timber roof on pipe posts). No DOM, no three.js.
 // rwall: { pts: [p, q], w, top, top2, gl, gl2 (ground on the open side), side: 1|-1 (which side is open, + is left-hand normal), belt, every, foot: { w, d, below }, weep, plain }
 // parts: { name, mat: 'wood'|'steel'|'conc'|'sheet'|'mark', m: [[x1, y1, z1, x2, y2, z2, width, depth]], round }
 const r3 = v => Math.round(v * 1000) / 1000;

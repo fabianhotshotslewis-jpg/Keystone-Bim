@@ -1,10 +1,10 @@
 {
   "name": "keystone-desktop",
-  "productName": "KEYSTONE BIM",
-  "version": "1.0.0",
-  "description": "KEYSTONE BIM design studio — Windows desktop app",
+  "productName": "KRONOS BIM",
+  "version": "1.1.0",
+  "description": "KRONOS BIM design studio — Windows desktop app",
   "main": "main.js",
-  "author": "KEYSTONE",
+  "author": "KRONOS",
   "scripts": {
     "prepare-app": "node prepare.js",
     "start": "npm run prepare-app && electron .",
@@ -16,7 +16,7 @@
   },
   "build": {
     "appId": "com.keystone.bim",
-    "productName": "KEYSTONE BIM",
+    "productName": "KRONOS BIM",
     "files": ["main.js", "updater.js", "app/**/*"],
     "directories": { "output": "dist" },
     "win": {
@@ -26,7 +26,7 @@
         { "target": "portable", "arch": ["x64"] }
       ]
     },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "KEYSTONE BIM", "artifactName": "KEYSTONE-BIM-Setup.exe" },
-    "portable": { "artifactName": "KEYSTONE-BIM-portable.exe" }
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "KRONOS BIM", "artifactName": "KRONOS-BIM-Setup.exe" },
+    "portable": { "artifactName": "KRONOS-BIM-portable.exe" }
   }
 }

@@ -1,4 +1,4 @@
-// Self-update: the app keeps a copy of the newest KEYSTONE files from GitHub in its own folder and opens
+// Self-update: the app keeps a copy of the newest KRONOS files from GitHub in its own folder and opens
 // that copy instead of the one built into the .exe. Only changed files are downloaded (compared by
 // GitHub's file fingerprint), and a copy is only used once every file has arrived and checks out.
 // The built-in copy is always the fallback.
@@ -8,10 +8,10 @@ const REPO = 'fabianhotshotslewis-jpg/Keystone-Bim', BRANCH = 'main';
 // the web app's own files: everything except the Windows shell, GitHub settings and notes
 const APP_FILE = p => !/^(desktop|\.github|node_modules|tests)\//.test(p) && !/^\./.test(p) && !/\.md$/i.test(p) && /\.(html|js|mjs|css|json|png|ico|svg|webmanifest)$/i.test(p);
 const gitSha = buf => crypto.createHash('sha1').update(Buffer.concat([Buffer.from('blob ' + buf.length + '\0'), buf])).digest('hex');
-const H = { 'User-Agent': 'KEYSTONE-desktop', Accept: 'application/vnd.github+json' };
+const H = { 'User-Agent': 'KRONOS-desktop', Accept: 'application/vnd.github+json' };
 
 function listFiles(dir) { const out = []; (function walk(rel) { for (const n of fs.readdirSync(path.join(dir, rel))) { const r = rel ? rel + '/' + n : n, f = path.join(dir, r); if (fs.statSync(f).isDirectory()) walk(r); else if (APP_FILE(r)) out.push(r) } })(''); return out }
-function looksValid(dir) { try { const t = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'); return t.includes('KEYSTONE') && t.includes('studio.js') && fs.existsSync(path.join(dir, 'studio.js')) && fs.existsSync(path.join(dir, 'lib', 'three.module.min.js')) } catch (e) { return false } }
+function looksValid(dir) { try { const t = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'); return /KRONOS|KEYSTONE/.test(t) && t.includes('studio.js') && fs.existsSync(path.join(dir, 'studio.js')) && fs.existsSync(path.join(dir, 'lib', 'three.module.min.js')) } catch (e) { return false } }
 
 // Which folder to open: the downloaded update, unless the .exe was rebuilt after it was made.
 function pickRoot(userData, bundledDir, appVersion) {
@@ -47,7 +47,7 @@ async function checkForUpdate(fetchFn, userData, bundledDir, appVersion, current
       if (gitSha(buf) !== e.sha) throw new Error(e.path + ' arrived damaged');
       fs.writeFileSync(dest, buf); got++;
     }
-    if (!looksValid(stage)) throw new Error('the downloaded files are not a complete KEYSTONE app');
+    if (!looksValid(stage)) throw new Error('the downloaded files are not a complete KRONOS app');
     writeMeta(stage, true, commit, appVersion, bundledDir);
     const dir = path.join(userData, 'app-update'), old = path.join(userData, 'app-update-old');
     fs.rmSync(old, { recursive: true, force: true });

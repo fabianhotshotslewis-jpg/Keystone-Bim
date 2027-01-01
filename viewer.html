@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KEYSTONE BIM</title>
+<link rel="icon" type="image/png" href="icons/mark.png">
+<title>KRONOS BIM</title>
 <meta name="claude:search" content="A BIM model viewer for construction: open IFC building models in 3D, click elements to read their properties, pull quantities (counts, lengths, areas, volumes) by storey and element type, and track 4D site progress by colouring the model against planned dates. Light interface with a blueprint-blue bar and a 3D viewport, similar to an IFC viewer or model-based takeoff tool.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -43,8 +44,8 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 </style>
 <header class="top">
   <div class="brand">
-    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path d="M6 30 L13 6 H23 L30 30 Z" fill="#facc15"/><path d="M14.5 30 L17 18 H19 L21.5 30 Z" fill="#1d4ed8"/><path d="M13 6 H23 L21.6 11 H14.4 Z" fill="#fff"/></svg>
-    <div><h1>KEYSTONE BIM</h1><small id="modelName">Loading…</small></div>
+    <img src="icons/mark.png" width="36" height="36" alt="" style="display:block">
+    <div><h1>KRONOS BIM</h1><small id="modelName">Loading…</small></div>
   </div>
   <a class="btn" href="index.html" style="text-decoration:none;display:inline-flex;align-items:center">Design studio</a>
   <button class="btn y" id="openBtn">Open IFC file</button>
@@ -422,7 +423,7 @@ function qtyRows(){const rows={};for(const e of M.els){if(e.T==='Site')continue;
 const show=(r,k)=>(MEAS[r.type]||['vol']).includes(k)?nf(r[k]):'';
 function qtyPanel(){const rows=qtyRows();const T={};for(const r of rows){const t=T[r.type]||(T[r.type]={type:r.type,count:0,len:0,area:0,vol:0});t.count+=r.count;t.len+=r.len;t.area+=r.area;t.vol+=r.vol}
   return `<div class="sec"><h2>Quantities from the model</h2>
-  <details class="help"><summary>Where these numbers come from</summary><p>Where the IFC file carries its own quantity sets (Qto), those are used. Otherwise KEYSTONE measures the 3D geometry: walls by length, one-face area and volume; slabs and roofs by top area and volume; columns and beams by length and volume; doors and windows by count and opening area.</p><p>Measured walls include any openings the model has not cut out. Check key figures against the drawings before pricing.</p><p>Click a row to highlight those elements in the model.</p></details>
+  <details class="help"><summary>Where these numbers come from</summary><p>Where the IFC file carries its own quantity sets (Qto), those are used. Otherwise KRONOS measures the 3D geometry: walls by length, one-face area and volume; slabs and roofs by top area and volume; columns and beams by length and volume; doors and windows by count and opening area.</p><p>Measured walls include any openings the model has not cut out. Check key figures against the drawings before pricing.</p><p>Click a row to highlight those elements in the model.</p></details>
   <div class="seg"><button class="btn s ${qtyByStorey?'b':''}" data-by="1">By storey</button><button class="btn s ${qtyByStorey?'':'b'}" data-by="0">Whole building</button></div>
   <div class="scroll"><table><thead><tr><th>Storey</th><th>Element</th><th class="n">No.</th><th class="n">Length m</th><th class="n">Area m²</th><th class="n">Volume m³</th></tr></thead><tbody>
   ${rows.map(r=>`<tr class="click" data-ids="${r.ids.join(',')}"><td>${esc(r.storey)}</td><td><span class="sw" style="display:inline-block;background:${TCOL[r.type]||'#6b7280'}"></span> ${esc(r.type)}</td><td class="n">${r.count}</td><td class="n">${show(r,'len')}</td><td class="n">${show(r,'area')}</td><td class="n">${show(r,'vol')}</td></tr>`).join('')}

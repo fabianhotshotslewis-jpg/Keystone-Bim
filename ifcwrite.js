@@ -1,4 +1,4 @@
-// KEYSTONE studio — IFC4 file writer (plain STEP text). Plan y (south) becomes IFC -Y (north up).
+// KRONOS studio — IFC4 file writer (plain STEP text). Plan y (south) becomes IFC -Y (north up).
 import { wallParts, corners, existing } from './retain.js';
 import { partsOf, profile, railsOf } from './stairs.js';
 import { extendedWalls, openingsOf, slabFor, wallH, WALL_TYPES, foundations } from './model.js';
@@ -14,10 +14,10 @@ export function writeIFC(P) {
   const pt = (x, y, z) => put(z === undefined ? `IFCCARTESIANPOINT((${f(x)},${f(y)}))` : `IFCCARTESIANPOINT((${f(x)},${f(y)},${f(z)}))`);
   const dir = (x, y, z) => put(z === undefined ? `IFCDIRECTION((${f(x)},${f(y)}))` : `IFCDIRECTION((${f(x)},${f(y)},${f(z)}))`);
 
-  const person = put(`IFCPERSON($,${str('KEYSTONE user')},$,$,$,$,$,$)`);
-  const org = put(`IFCORGANIZATION($,${str('KEYSTONE')},$,$,$)`);
+  const person = put(`IFCPERSON($,${str('KRONOS user')},$,$,$,$,$,$)`);
+  const org = put(`IFCORGANIZATION($,${str('KRONOS')},$,$,$)`);
   const po = put(`IFCPERSONANDORGANIZATION(${person},${org},$)`);
-  const app = put(`IFCAPPLICATION(${org},${str('1.0')},${str('KEYSTONE BIM')},${str('KEYSTONE')})`);
+  const app = put(`IFCAPPLICATION(${org},${str('1.0')},${str('KRONOS BIM')},${str('KRONOS')})`);
   const oh = put(`IFCOWNERHISTORY(${po},${app},$,.ADDED.,$,$,$,${Math.floor(Date.now() / 1000)})`);
   const Z = dir(0, 0, 1), X = dir(1, 0, 0), O = pt(0, 0, 0);
   const wcs = put(`IFCAXIS2PLACEMENT3D(${O},${Z},${X})`);
@@ -129,6 +129,6 @@ export function writeIFC(P) {
   if (storeys.length) put(`IFCRELAGGREGATES(${guid()},${oh},$,$,${bld},(${storeys.join(',')}))`);
   const ts = new Date().toISOString().slice(0, 19);
   return ['ISO-10303-21;', 'HEADER;', "FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');",
-    `FILE_NAME(${str((P.name || 'model') + '.ifc')},'${ts}',(${str('KEYSTONE user')}),(${str('KEYSTONE')}),'KEYSTONE BIM','KEYSTONE BIM','');`,
+    `FILE_NAME(${str((P.name || 'model') + '.ifc')},'${ts}',(${str('KRONOS user')}),(${str('KRONOS')}),'KRONOS BIM','KRONOS BIM','');`,
     "FILE_SCHEMA(('IFC4'));", 'ENDSEC;', 'DATA;', ...L, 'ENDSEC;', 'END-ISO-10303-21;'].join('\n');
 }

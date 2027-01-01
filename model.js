@@ -1,4 +1,4 @@
-// KEYSTONE studio — project model and shared geometry (no DOM, no three.js).
+// KRONOS studio — project model and shared geometry (no DOM, no three.js).
 // Plan coordinates are metres: x to the right (east), y down the screen (south).
 import { wallQty, partsLen } from './retain.js';
 import { slabOutline } from './trace.js';
@@ -59,7 +59,7 @@ export function extendedWalls(P, lv) {
   return out;
 }
 
-// Slab rectangles for a level (enclosed rooms + walls), from the same routine KEYSTONE uses on PDFs.
+// Slab rectangles for a level (enclosed rooms + walls), from the same routine KRONOS uses on PDFs.
 // a part of a floor laid lower than the rest: cut out of the slab, with its own piece in the gap
 const dips = (P, lv) => (P.pave || []).filter(a => a.dip && a.lv === lv).map(a => a.pts);
 const slabMemo = new Map();

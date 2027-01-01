@@ -1,5 +1,5 @@
 import { extract, weights, autoWeight, detect, readLevels, findScale } from './trace.js';
-// KEYSTONE BIM — PDF drawings: sheets, per-view scales, length / area / count takeoff
+// KRONOS BIM — PDF drawings: sheets, per-view scales, length / area / count takeoff
 const PT = 0.0254 / 72; // metres per PDF point on paper
 const ELEMENTS = ['Excavation','Foundations','Concrete','Columns','Beams','Slabs','Walls','Blockwork','Plaster / render','Roof','Roof covering','Ceilings','Floor finishes','Tiling','Painting','Windows','Doors','Stairs','Railings','Plumbing','Electrical','Drainage','External works','Other'];
 
@@ -201,7 +201,7 @@ export function initDrawings(ctx) {
       const buf = new Uint8Array(await file.arrayBuffer()); prog('Reading ' + file.name + ' (' + (buf.length / 1048576).toFixed(1) + ' MB)…', .3); const lt = lib.getDocument({ data: buf, isEvalSupported: false }); lt.onProgress = e => e.total && prog('Reading ' + file.name + '…', .3 + .6 * e.loaded / e.total); const doc = await lt.promise;
       if (pdf) pdf.destroy(); pdf = doc; fileName = file.name; key = file.name + ':' + file.size; D = load(key) || { file: file.name, views: [], sheet: {}, meas: [] }; D.file = file.name; D.traces = D.traces || {}; levels = undefined; for (const k in exCache) delete exCache[k];
       try { labels = await pdf.getPageLabels() } catch (e) { labels = null } save(); selM = null; await go(1); changed();
-    } catch (e) { console.error(e); const msg = /password/i.test(e?.name + e?.message) ? 'This PDF is password-protected. Save an unlocked copy and open that.' : /Invalid|corrupt|structure/i.test(e?.message) ? 'This file looks damaged or is not a real PDF.' : 'Your browser could not open it (' + (e?.message || e) + '). Update Chrome or Edge, or open the offline KEYSTONE file instead.';
+    } catch (e) { console.error(e); const msg = /password/i.test(e?.name + e?.message) ? 'This PDF is password-protected. Save an unlocked copy and open that.' : /Invalid|corrupt|structure/i.test(e?.message) ? 'This file looks damaged or is not a real PDF.' : 'Your browser could not open it (' + (e?.message || e) + '). Update Chrome or Edge, or open the offline KRONOS file instead.';
       $('#dempty').hidden = false; $('#dempty').innerHTML = `<div><h3>Could not open ${esc(file.name)}</h3><p class="note">${esc(msg)}</p><button class="btn y" onclick="document.getElementById('pdfIn').click()">Try another PDF</button></div>`; toast('Could not open the PDF') }
   }
   async function go(n) { if (!pdf) return; pageNo = Math.max(1, Math.min(pdf.numPages, n)); page = await pdf.getPage(pageNo); const vp = page.getViewport({ scale: 1 }); pw = vp.width; ph = vp.height; r0 = null; cvs.style.transform = ''; reset(); $('#dempty').hidden = true; fit(); changed(); autoScale(pageNo) }

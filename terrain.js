@@ -1,4 +1,4 @@
-// KEYSTONE — the land round the building. A natural surface (flat, sloping or rolling, pulled to any spot levels given), with a level
+// KRONOS — the land round the building. A natural surface (flat, sloping or rolling, pulled to any spot levels given), with a level
 // platform cut or filled for the building and banks running back to the natural ground. Levels in metres from the ground floor. No DOM.
 import { foundSet } from './model.js';
 export const TERR0 = { on: true, shape: 'rolling', fall: 4, dir: 180, roll: 0.8, pad: 5, bank: 2, edge: 'wall', trees: 'some', lift: 0, datum: 0, pts: [] };

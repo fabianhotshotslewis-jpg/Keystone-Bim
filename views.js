@@ -1,4 +1,4 @@
-// KEYSTONE — one sheet often carries several drawings: a floor plan, an elevation and a schedule side by side. This finds each drawing by its
+// KRONOS — one sheet often carries several drawings: a floor plan, an elevation and a schedule side by side. This finds each drawing by its
 // title and scale line, works out which lines and words belong to it, and hands each one on as if it were a sheet of its own.
 import { extract as readPage, printedScale } from './trace.js';
 

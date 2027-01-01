@@ -1,4 +1,4 @@
-// KEYSTONE — steel detail drawings. Each member type is set up on its own, its bars are worked out by the same routine that fills
+// KRONOS — steel detail drawings. Each member type is set up on its own, its bars are worked out by the same routine that fills
 // the 3D model, and those bars are drawn in section and from the side. Sizes in metres, y up. No DOM.
 import { calcBars, barSpec } from './steel.js';
 import { foundSet, colPts } from './model.js';

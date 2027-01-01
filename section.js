@@ -1,4 +1,4 @@
-// KEYSTONE — sections and elevations worked out from the model (no DOM).
+// KRONOS — sections and elevations worked out from the model (no DOM).
 // A view looks along `look` from a line on the plan. What the line passes through is cut; what lies behind is seen, nearest last.
 // Result is in view coordinates: u to the right, z up (metres, project datum).
 import { wallParts, corners } from './retain.js';

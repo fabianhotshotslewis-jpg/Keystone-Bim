@@ -1,4 +1,4 @@
-// KEYSTONE — where you can stand and what faces what: used for walking inside the building and for painting (no DOM).
+// KRONOS — where you can stand and what faces what: used for walking inside the building and for painting (no DOM).
 import { stairAt } from './stairs.js';
 import { openingsOf, wallLen, slabFor, foundSet, level } from './model.js';
 const D = Math.hypot;
