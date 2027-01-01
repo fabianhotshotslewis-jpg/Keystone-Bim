@@ -95,10 +95,10 @@ export function writeIFC(P) {
       if (a.kind === 'ramp') {
         const lo = [(a.pts[0][0] + a.pts[1][0]) / 2, -(a.pts[0][1] + a.pts[1][1]) / 2], hi = [(a.pts[2][0] + a.pts[3][0]) / 2, -(a.pts[2][1] + a.pts[3][1]) / 2];
         const run = Math.hypot(hi[0] - lo[0], hi[1] - lo[1]) || 1, ux = (hi[0] - lo[0]) / run, uy = (hi[1] - lo[1]) / run, nx = uy, ny = -ux, w = a.w || Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]);
-        const base = Math.min(a.low, a.high) - t2, prof = put(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,${put(`IFCPOLYLINE((${[[0, base], [run, base], [run, a.high], [0, a.low], [0, base]].map(p => pt(p[0], p[1])).join(',')}))`)})`);
+        const base = Math.min(a.low, a.high) - t2, prof = put(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,${put(`IFCPOLYLINE((${(a.cover ? [[0, a.low - t2], [run, a.high - t2], [run, a.high], [0, a.low], [0, a.low - t2]] : [[0, base], [run, base], [run, a.high], [0, a.low], [0, base]]).map(p => pt(p[0], p[1])).join(',')}))`)})`);
         const ax = put(`IFCAXIS2PLACEMENT3D(${pt(lo[0] - nx * w / 2, lo[1] - ny * w / 2, 0)},${dir(nx, ny, 0)},${dir(ux, uy, 0)})`);
         const sol = put(`IFCEXTRUDEDAREASOLID(${prof},${ax},${dir(0, 0, 1)},${f(w)})`);
-        const r = put(`IFCRAMP(${guid()},${oh},${str('Ramp ' + Math.round(w * 1000) + ' wide')},$,$,${place(stPl, 0, 0, 0)},${shape([sol])},$,.STRAIGHT_RUN_RAMP.)`); inside.push(r);
+        const r = a.cover ? put(`IFCCOVERING(${guid()},${oh},${str(a.name || 'Sheet roof')},$,$,${place(stPl, 0, 0, 0)},${shape([sol])},$,.ROOFING.)`) : put(`IFCRAMP(${guid()},${oh},${str('Ramp ' + Math.round(w * 1000) + ' wide')},$,$,${place(stPl, 0, 0, 0)},${shape([sol])},$,.STRAIGHT_RUN_RAMP.)`); inside.push(r);
       } else {
         const prof = a.hole ? put(`IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,${poly(a.pts)},(${poly(a.hole)}))`) : put(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,${poly(a.pts)})`);
         const sol = put(`IFCEXTRUDEDAREASOLID(${prof},${put(`IFCAXIS2PLACEMENT3D(${pt(0, 0, a.kind === 'roof' ? a.base : a.top - t2)},$,$)`)},${Z},${f(t2)})`);
