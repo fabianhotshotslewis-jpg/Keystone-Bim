@@ -307,7 +307,7 @@ function extents() {
 }
 function fitPlan() {
   const r = cv.getBoundingClientRect(); if (!r.width) return;
-  const d = F.view && viewData(); if (d?.bb && F.view.t === 'det') { const k = d.cards.find(c => F.detAt && c.mark.split(', ').includes(F.detAt)), b = k ? [k.x - 0.3, k.y - 0.3, k.x + k.w + 0.3, k.y + k.h + 0.3] : d.bb; F.detAt = null; cam.s = k ? Math.min((r.width - 30) / (b[2] - b[0]), (r.height - 70) / (b[3] - b[1])) : Math.max(Math.min(70, (r.width - 30) / (b[2] - b[0])), (r.height - 70) / (b[3] - b[1])); cam.ox = (r.width - (b[0] + b[2]) * cam.s) / 2; cam.oy = 52 - b[1] * cam.s; return drawPlan() } if (d && !d.bb) { cam.s = Math.max(0.02, Math.min(90, (r.width - 225) / (d.u1 - d.u0 + 5.5), (r.height - 130) / (d.z1 - d.z0 + 3))); cam.ox = 30 + (3.2 - d.u0) * cam.s; cam.oy = r.height / 2 + 18 + (d.z1 + d.z0) / 2 * cam.s; return drawPlan() }
+  const d = F.view && viewData(); if (d?.bb && F.view.t === 'det') { const k = d.cards.find(c => F.detAt && c.mark.split(', ').includes(F.detAt)), b = k ? [k.x - 0.3, k.y - 0.3, k.x + k.w + 0.3, k.y + k.h + 0.3] : d.bb; cam.s = k ? Math.min((r.width - 30) / (b[2] - b[0]), (r.height - 70) / (b[3] - b[1])) : Math.max(Math.min(70, (r.width - 30) / (b[2] - b[0])), (r.height - 70) / (b[3] - b[1])); cam.ox = (r.width - (b[0] + b[2]) * cam.s) / 2; cam.oy = 52 - b[1] * cam.s; return drawPlan() } if (d && !d.bb) { cam.s = Math.max(0.02, Math.min(90, (r.width - 225) / (d.u1 - d.u0 + 5.5), (r.height - 130) / (d.z1 - d.z0 + 3))); cam.ox = 30 + (3.2 - d.u0) * cam.s; cam.oy = r.height / 2 + 18 + (d.z1 + d.z0) / 2 * cam.s; return drawPlan() }
   const ex = extents(), [x0, y0, x1, y1] = ex || [0, 0, 0, 0];
   if (!ex) { cam.s = 40; cam.ox = r.width / 2; cam.oy = r.height / 2; return drawPlan() }
   cam.s = Math.max(0.02, Math.min(200, Math.min((r.width - 80) / Math.max(x1 - x0, 1), (r.height - 110) / Math.max(y1 - y0, 1))));
@@ -1534,13 +1534,13 @@ const crossing = (x0, y0, x1, y1, q) => { const o = (ax, ay, bx, by, cx, cy) => 
 // zoom buttons on the plan, sections and elevations
 const ZMIN = 1e-4, ZMAX = 2e5; // in practice, no limit
 const zoom2 = k => { const r = cv.getBoundingClientRect(), x = r.width / 2, y = r.height / 2, n = Math.max(ZMIN, Math.min(ZMAX, cam.s * k)); cam.ox = x - (x - cam.ox) * n / cam.s; cam.oy = y - (y - cam.oy) * n / cam.s; cam.s = n; drawPlan() };
-$('#p2in').onclick = () => zoom2(1.4); $('#p2out').onclick = () => zoom2(1 / 1.4); $('#p2fit').onclick = () => fitPlan();
+$('#p2in').onclick = () => zoom2(1.4); $('#p2out').onclick = () => zoom2(1 / 1.4); $('#p2fit').onclick = () => { F.detAt = null; fitPlan() };
 
 /* ---------------- roof plan, sections and elevations ---------------- */
 const vwRow = (v, name) => `<div class="lv" data-vw='${esc(JSON.stringify(v))}' aria-current="${!!F.view && JSON.stringify(F.view) === JSON.stringify(v)}"><b>${esc(name)}</b></div>`;
 const curSec = () => F.view?.t === 'sec' ? P.sections.find(q => q.id === F.view.id) : null;
 const viewName = () => F.view?.t === 'roof' ? 'Roof plan' : F.view?.t === 'det' ? 'Steel details' : F.view?.t === 'frame' ? 'Beam and column plan' : F.view?.t === 'terr' ? 'Site levels' : F.view?.t === 'el' ? SIDES[F.view.side][0] : curSec()?.name || 'Section';
-function setView(v) { F.view = v; if (v) F.lit = false; F._v = null; F._tw = null; F.spot = false; S = []; if (v) { F.found = false; if (!$('#stage').classList.contains('plan')) $('[data-v=plan]').click(); setTool('select') } renderSide(); renderProps(); refresh(); fitPlan(); rebuild3D() }
+function setView(v) { F.view = v; if (v) F.lit = false; F._v = null; F._tw = null; F.detAt = null; F.spot = false; S = []; if (v) { F.found = false; if (!$('#stage').classList.contains('plan')) $('[data-v=plan]').click(); setTool('select') } renderSide(); renderProps(); refresh(); fitPlan(); rebuild3D() }
 function viewData() { if (F._v) return F._v; const v = F.view; if (!v) return null;
   if (v.t === 'roof') { const rs = P.pave.filter(a => a.kind === 'roof'), top = [...P.levels].sort((a, b) => b.elev - a.elev)[0], rects = rs.length || P.settings.roofSlab === false ? [] : slabFor(P, top.id), all = [...rs.flatMap(a => a.pts), ...rects.flatMap(r => [[r.x0, r.z0], [r.x1, r.z1]])]; if (!all.length) return null; const xs = all.map(p => p[0]), ys = all.map(p => p[1]); return F._v = { rs, rects, top, bb: [Math.min(...xs) - 3, Math.min(...ys) - 3, Math.max(...xs) + 3, Math.max(...ys) + 3] } }
   if (v.t === 'det') { const cards = detailCards(P); return F._v = { cards, bb: [-0.5, -0.5, (cards.W || 16) + 0.5, (cards.H || 6) + 0.5] } }
