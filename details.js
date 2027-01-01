@@ -1,6 +1,6 @@
 // KRONOS — steel detail drawings. Each member type is set up on its own, its bars are worked out by the same routine that fills
 // the 3D model, and those bars are drawn in section and from the side. Sizes in metres, y up. No DOM.
-import { Dm, Ls } from './units.js';
+import { Dm, Ls, Nm } from './units.js';
 import { calcBars, barSpec } from './steel.js';
 import { foundSet, colArea, colPts } from './model.js';
 const mm = Dm, R = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -26,7 +26,7 @@ function side(segs, u, w) { const out = [], seen = new Set(); for (const s of se
 // move and enlarge a piece of a drawing
 const put = (items, ox, oy, k = 1, cx = 0, cy = 0) => { const f = p => [ox + (p[0] - cx) * k, oy + (p[1] - cy) * k]; return items.map(i => i.t === 'dot' ? { ...i, x: f([i.x, i.y])[0], y: f([i.x, i.y])[1], d: i.d * k } : i.t === 'bar' ? { ...i, a: f(i.a), b: f(i.b), d: i.d * k } : i.t === 'poly' ? { ...i, pts: i.pts.map(f) } : i.t === 'dim' ? { ...i, a: f(i.a), b: f(i.b) } : i.t === 'note' ? { ...i, to: f(i.to), at: i.abs ? [ox + i.at[0], oy + i.at[1]] : f(i.at) } : i.t === 'txt' ? { ...i, x: f([i.x, i.y])[0], y: f([i.x, i.y])[1] } : i.t === 'ground' || i.t === 'level' ? { ...i, x0: f([i.x0, i.y])[0], x1: f([i.x1, i.y])[0], y: f([i.x0, i.y])[1] } : i) };
 const poly = (pts, fill) => ({ t: 'poly', pts, fill }), dim = (a, b, s, off = 0.3) => ({ t: 'dim', a, b, s, off }), txt = (x, y, s, o = {}) => ({ t: 'txt', x, y, s, ...o }), note = (to, at, s, from) => ({ t: 'note', to, at, s, abs: true, from });
-const main = (b, x = '') => b ? (b.n ? b.n + ' no. ' + b.d + ' mm bars' : b.d + ' mm bars at ' + mm(b.s)) + x : null, lk = b => b ? b.d + ' mm links at ' + mm(b.s) : null;
+const main = (b, x = '') => b ? (b.n ? b.n + ' no. ' + b.d + ' mm bars' : b.d + ' mm bars at ' + Nm(b.s)) + x : null, lk = b => b ? b.d + ' mm links at ' + Nm(b.s) : null;
 
 // where a type goes, by grid reference
 const refList = m => { const g = {}; for (const [n, r] of m.refs || []) (g[n] ||= []).push(r); return Object.entries(g).map(([n, l]) => n + ': ' + l.join(', ')).join('.  ') };

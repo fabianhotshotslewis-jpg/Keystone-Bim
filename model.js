@@ -16,7 +16,7 @@ export const WALL_TYPES = {
 export const uid = p => p + Math.random().toString(36).slice(2, 9);
 
 export function newProject(name = 'New project') {
-  return { v: 1, id: uid('P'), name, rule: 1, updated: Date.now(), levels: [{ id: 'L1', name: 'Ground floor', elev: 0, height: 3.048 }],
+  return { v: 1, id: uid('P'), name, rule: 1, blocks: 1, updated: Date.now(), levels: [{ id: 'L1', name: 'Ground floor', elev: 0, height: 3.048 }],
     walls: [], openings: [], columns: [], fix: [], settings: { roofSlab: true, slabT: 0.15 } };
 }
 export function sampleProject() {

@@ -27,3 +27,5 @@ export function parseLen(s) { s = String(s ?? '').trim().toLowerCase().replace(/
   if (m = s.match(new RegExp(`^(?:${Q}[\\s-]+)?${FR}\\s*(?:"|''|in|inches)?$`))) return sg * ((+m[1] || 0) + fr(m[2], m[3])) * 0.0254;
   if (m = s.match(new RegExp(`^${Q}\\s*(?:"|''|in|inches)$`))) return sg * m[1] * 0.0254;
   if (m = s.match(new RegExp(`^${Q}$`))) return sg * m[1] * (mode === 'ft' ? 0.3048 : mode === 'mm' ? 0.001 : 1); return NaN }
+// a size as it is called on site: a 150 mm slab is 6 in, bars at 400 mm are at 1'-4"
+export const Nm = v => { const i = Math.round(v / 0.0254) * 0.0254; return mode === 'ft' && i && Math.abs(i - v) < v * 0.025 ? feet(i, 8) : Dm(v) };
