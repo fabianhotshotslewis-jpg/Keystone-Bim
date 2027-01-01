@@ -1,6 +1,7 @@
 // KEYSTONE — sections and elevations worked out from the model (no DOM).
 // A view looks along `look` from a line on the plan. What the line passes through is cut; what lies behind is seen, nearest last.
 // Result is in view coordinates: u to the right, z up (metres, project datum).
+import { wallParts, corners } from './retain.js';
 import { partsOf } from './stairs.js';
 import { extendedWalls, openingsOf, wallH, slabFor, ceilingsOf, foundations, foundSet, level, colPts } from './model.js';
 
@@ -20,6 +21,8 @@ export function solids(P) {
   for (const p of FD?.pads || []) { const h = p.pw / 2; out.push({ m: 'rc', found: true, g: 'foot' + p.bot.toFixed(2) + p.top.toFixed(2), poly: [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]], z0: p.bot, z1: p.top }) }
   for (const a of P.pave || []) { const lv = level(P, a.lv); if (!lv) continue; const b = lv.elev, t = a.t || 0.15;
     if (a.kind === 'stair') { const q = partsOf(a), h = a.w / 2; for (const f of q.fl) { const k = f.r / f.g, d = t * Math.hypot(1, k), p = (x, y) => [f.o[0] + f.u[0] * x + f.v[0] * y, f.o[1] + f.u[1] * x + f.v[1] * y]; for (let i = 0; i < f.n - 1; i++) { const z1 = f.low + (i + 1) * f.r; out.push({ m: 'rc', poly: [p(i * f.g, h), p(i * f.g, -h), p((i + 1) * f.g, -h), p((i + 1) * f.g, h)], z0: b + (a.solid ? f.low - t : Math.max(f.low, f.low + (i + 0.5) * f.g * k - d)), z1: b + z1 }) } } for (const l of q.land) out.push({ m: 'rc', poly: l.pts, z0: b + l.top - t, z1: b + l.top }) }
+    else if (a.kind === 'rwall') { const q = wallParts(a), h = a.w / 2, st = k => [q.at(k.s0, h), q.at(k.s0, -h), q.at(k.s1, -h), q.at(k.s1, h)], zz = k => [q.top(k.s0), q.top(k.s0), q.top(k.s1), q.top(k.s1)].map(v => b + v); for (const k of q.steps) { if (q.belt) out.push({ m: 'rc', poly: st(k), z0: b + Math.min(q.top(k.s0), q.top(k.s1)) - q.belt, zt: zz(k), z1: Math.max(...zz(k)) }); out.push({ m: 'block', poly: st(k), z0: b + k.top, zt: zz(k).map(v => v - q.belt), z1: Math.max(...zz(k)) - q.belt }); if (k.d) { const f = k.w / 2; out.push({ m: 'rc', found: true, poly: [q.at(k.s0, f), q.at(k.s0, -f), q.at(k.s1, -f), q.at(k.s1, f)], z0: b + k.top - k.d, z1: b + k.top }) } } }
+    else if (a.kind === 'parts') { if (a.mat !== 'mark' && a.name !== 'Roof laths') for (const m of a.m) { const c = corners(m).c, up = Math.hypot(m[3] - m[0], m[4] - m[1]) < 0.01, h = Math.max(m[6], 0.02) / 2; out.push({ m: 'rc', poly: up ? [[m[0] - h, m[1] - h], [m[0] + h, m[1] - h], [m[0] + h, m[1] + h], [m[0] - h, m[1] + h]] : quad(m[0], m[1], m[3], m[4], m[6]), z0: b + Math.min(...c.map(p => p[2])), z1: b + Math.max(...c.map(p => p[2])) }) } }
     else if (a.kind === 'ramp') out.push({ m: 'rc', poly: a.pts, z0: b + Math.min(a.low, a.high) - t, zt: [a.low, a.low, a.high, a.high].map(v => b + v), z1: b + Math.max(a.low, a.high) });
     else if (a.kind === 'beam') out.push({ m: 'rc', found: a.ground, poly: quad(...a.pts[0], ...a.pts[1], a.w), z0: b + a.top - a.d, z1: b + a.top - (a.over || 0) });
     else if (a.kind === 'rail') out.push({ m: 'rail', poly: quad(...a.pts[0], ...a.pts[1], 0.04), z0: b + Math.min(a.base, a.base2 ?? a.base), z1: b + Math.min(a.base, a.base2 ?? a.base) + a.h, rail: a.pts, bars: a.bars });
