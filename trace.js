@@ -42,7 +42,7 @@ export async function extract(page, OPS) {
       for (const s of path) segs.push({ x0: s[0][0], y0: s[0][1], x1: s[1][0], y1: s[1][1], w: Math.round(w * 100) / 100, c: col });
       for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]), a: c[0], b: c[1] });
       path = []; curves = [] }
-    else if (F[fn]) { if (fn !== OPS.endPath && path.length >= 3 && path.length <= 400) { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const g of path) for (const q of g) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]) } fills.push({ x0, y0, x1, y1, c: fcol, n: path.length }) } path = []; curves = [] }
+    else if (F[fn]) { if (fn !== OPS.endPath && path.length >= 3 && path.length <= 400) { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const g of path) for (const q of g) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]) } fills.push({ x0, y0, x1, y1, c: fcol, n: path.length, ...(path.length <= 80 ? { p: path.map(g => [g[0], g[1]]) } : {}) }) } path = []; curves = [] }
   }
   return { segs, arcs, fills };
 }
@@ -78,8 +78,10 @@ export function detect(data, box, mpu, o = {}) {
   const walls = [];
   for (const [deg, ls] of Object.entries(byDeg)) {
     // 2. merge collinear touching pieces
-    ls.sort((p, q) => p.v - q.v || p.a - q.a); const m = [];
-    for (const l of ls) { const last = m[m.length - 1]; if (last && Math.abs(last.v - l.v) < 0.004 && l.a <= last.b + 0.01) last.b = Math.max(last.b, l.b); else m.push({ ...l }) }
+    ls.sort((p, q) => p.v - q.v); const m = [];
+    // lines at the same offset first, then along: on slanted walls the offsets differ by a hair and must not decide the order
+    for (let i = 0; i < ls.length;) { let j = i + 1; while (j < ls.length && ls[j].v - ls[i].v < 0.004) j++; const g = ls.slice(i, j).sort((p, q) => p.a - q.a); let c = null; for (const l of g) if (c && l.a <= c.b + 0.01) c.b = Math.max(c.b, l.b); else m.push(c = { ...l }); i = j }
+    m.sort((p, q) => p.v - q.v);
     // 3. pair faces, nearest partners first, each face side used once along its length
     const cand = [];
     for (let i = 0; i < m.length; i++) for (let j = i + 1; j < m.length; j++) { const d = m[j].v - m[i].v; if (d > tMax) break; if (d < tMin) continue;
@@ -129,7 +131,7 @@ export function detect(data, box, mpu, o = {}) {
 
 // Floor / roof slab outline: everything enclosed by walls and openings. Closed regions bigger than roomMax m²
 // (courtyards, open areas) and anything that reaches the edge are left out. Returned as rectangles.
-function slabRects(out, roomMax, cell = 0.2, close = 0) {
+function slabRects(out, roomMax, cell = 0.2, close = 0, trim = 0) {
   const fp = out.footprint; if (!fp) return [];
   const X0 = fp.x0 - 1, Z0 = fp.z0 - 1, nx = Math.ceil((fp.x1 - fp.x0 + 2) / cell), nz = Math.ceil((fp.z1 - fp.z0 + 2) / cell);
   if (nx * nz > 4e6) return [{ x0: fp.x0, z0: fp.z0, x1: fp.x1, z1: fp.z1 }];
@@ -151,7 +153,7 @@ function slabRects(out, roomMax, cell = 0.2, close = 0) {
   if (close > 0) { const INF = 1e9, dist = new Float32Array(nx * nz); for (let k = 0; k < nx * nz; k++) dist[k] = keep[k] ? INF : 0;
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const k = j * nx + i; if (!dist[k]) continue; let m = dist[k]; if (i) m = Math.min(m, dist[k - 1] + 1); if (j) m = Math.min(m, dist[k - nx] + 1); if (i && j) m = Math.min(m, dist[k - nx - 1] + 1.414); if (j && i < nx - 1) m = Math.min(m, dist[k - nx + 1] + 1.414); dist[k] = m }
     for (let j = nz - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) { const k = j * nx + i; if (!dist[k]) continue; let m = dist[k]; if (i < nx - 1) m = Math.min(m, dist[k + 1] + 1); if (j < nz - 1) m = Math.min(m, dist[k + nx] + 1); if (i < nx - 1 && j < nz - 1) m = Math.min(m, dist[k + nx + 1] + 1.414); if (j < nz - 1 && i) m = Math.min(m, dist[k + nx - 1] + 1.414); dist[k] = m }
-    for (let k = 0; k < nx * nz; k++) if (keep[k] && dist[k] * cell <= close) keep[k] = 0 }
+    for (let k = 0; k < nx * nz; k++) if (keep[k] && dist[k] * cell <= close + trim) keep[k] = 0 }
   const rects = [], open = new Map();
   for (let j = 0; j < nz; j++) { const runs = []; for (let i = 0; i < nx;) { if (!keep[j * nx + i]) { i++; continue } let e = i; while (e < nx && keep[j * nx + e]) e++; runs.push([i, e]); i = e }
     const next = new Map(); for (const [a, b] of runs) { const k = a + ',' + b, r = open.get(k); if (r) { r.z1 = Z0 + (j + 1) * cell; next.set(k, r) } else { const nr = { x0: X0 + a * cell, x1: X0 + b * cell, z0: Z0 + j * cell, z1: Z0 + (j + 1) * cell }; rects.push(nr); next.set(k, nr) } }
@@ -174,6 +176,19 @@ export async function readLevels(pdf) {
   return f != null && b != null && b > f ? { floor: f / 1000, bos: b / 1000, height: (b - f) / 1000 } : null;
 }
 
+// a length as written on drawings: 9140, 9,140 (mm), 9.140 or 9.14 m, 24'-6", 24' - 6 1/2"; in metres, or null
+export function parseLen(t) {
+  t = String(t).trim().replace(/[\u2032\u2019\u00b4]/g, "'").replace(/[\u2033\u201d\u201c]|''/g, '"'); let m;
+  if (/^\d{3,5}$/.test(t) || /^\d{1,2},\d{3}$/.test(t)) return +t.replace(',', '') / 1000;
+  if ((m = /^(\d{1,3}\.\d{2,3})\s*m?$/i.exec(t))) return +m[1];
+  if ((m = /^(\d{1,3})\s*'\s*(?:-?\s*(\d{1,2}))?(?:\s*-?\s*(\d{1,2})\/(\d{1,2}))?\s*"?$/.exec(t))) { const v = (+m[1] * 12 + +(m[2] || 0) + (m[3] ? m[3] / m[4] : 0)) * 0.0254; return v > 0 ? v : null }
+  return null;
+}
+// text items in viewport points, whatever way the page is turned: x,y is where reading starts, rot for text up the page
+export function textItems(tc, vp) { return tc.items.filter(i => i.str.trim()).map(i => { let [x, y] = vp.convertToViewportPoint(i.transform[4], i.transform[5]); const [ex, ey] = vp.convertToViewportPoint(i.transform[4] + i.transform[0], i.transform[5] + i.transform[1]), dx = ex - x, dy = ey - y, rot = Math.abs(dy) > Math.abs(dx), w = i.width || 0; if (rot && dy > 0) y += w; if (!rot && dx < 0) x -= w; return { s: i.str.trim(), x, y, h: Math.hypot(i.transform[2], i.transform[3]), w, rot } }) }
+// the scale written on a sheet: 1:100, or 1/4" = 1'-0"
+export function printedScale(items) { const c = {}; for (const i of items) { let r = null, m = /(?:^|[^\d])1\s?:\s?(\d{2,4})(?!\d)/.exec(i.s); if (m) r = +m[1]; else if ((m = /(\d+(?:\s+\d+\/\d+|\/\d+)?)\s*["\u201d\u2033]\s*=\s*1\s*['\u2019\u2032]/.exec(i.s))) { const v = m[1].trim().split(/\s+/).reduce((s, p) => s + (p.includes('/') ? p.split('/')[0] / p.split('/')[1] : +p), 0); if (v) r = 12 / v } if (r >= 10 && r <= 2500) c[r] = (c[r] || 0) + 1 } const e = Object.entries(c).sort((a, b) => b[1] - a[1])[0]; return e ? +e[0] : null }
+
 // Work out a sheet's real scale from its own dimensions: each dimension number (e.g. 9140 mm) against the length of the
 // dimension line it sits on. Many dimensions agreeing gives the scale even when none is printed, or the printed one is wrong.
 export async function findScale(page, data, box) {
@@ -181,21 +196,20 @@ export async function findScale(page, data, box) {
   const ib = (x, y) => !box || (x >= Math.min(box.x0, box.x1) && x <= Math.max(box.x0, box.x1) && y >= Math.min(box.y0, box.y1) && y <= Math.max(box.y0, box.y1));
   const segs = data.segs.map(s => ({ ...s, L: Math.hypot(s.x1 - s.x0, s.y1 - s.y0), h: Math.abs(s.y1 - s.y0) < .3, v: Math.abs(s.x1 - s.x0) < .3 })).filter(s => s.L > 8 && (s.h || s.v));
   const votes = [];
-  for (const it of tc.items) {
-    const t = it.str.trim(); if (!/^\d{3,5}$/.test(t)) continue;
-    const [x, y] = vp.convertToViewportPoint(it.transform[4], it.transform[5]); if (!ib(x, y)) continue;
-    const vert = Math.abs(it.transform[1]) > Math.abs(it.transform[0]), cx = vert ? x : x + it.width / 2, cy = vert ? y - it.width / 2 : y;
+  for (const it of textItems(tc, vp)) {
+    const len = parseLen(it.s); if (!len || len < 0.3) continue; const { x, y, rot: vert } = it; if (!ib(x, y)) continue;
+    const cx = vert ? x : x + it.w / 2, cy = vert ? y - it.w / 2 : y;
     let best = null;
     for (const s of segs) { if (vert ? !s.v : !s.h) continue; const mx = (s.x0 + s.x1) / 2, my = (s.y0 + s.y1) / 2;
       const along = vert ? Math.abs(my - cy) : Math.abs(mx - cx), perp = vert ? Math.abs(mx - cx) : Math.abs(my - cy);
       if (perp > 14 || along > s.L * .15 + 3) continue; if (!best || perp < best.perp) best = { perp, L: s.L } }
-    if (best) votes.push(+t / 1000 / (best.L * PT));
+    if (best) votes.push(len / (best.L * PT));
   }
-  if (votes.length < 4) return null;
+  if (votes.length < 3) return null;
   votes.sort((a, b) => a - b); let bi = 0, bn = 0;
   for (let i = 0, j = 0; i < votes.length; i++) { while (votes[j] < votes[i] * .975) j++; if (i - j + 1 > bn) { bn = i - j + 1; bi = i } }
   const cl = votes.filter(v => v >= votes[bi] * .975 && v <= votes[bi]); const med = cl[cl.length >> 1];
-  if (bn < 4 || bn / votes.length < .2) return null;
+  if (bn < 3 || bn / votes.length < (bn < 4 ? .6 : .2)) return null;
   const r = Math.abs(med - Math.round(med)) / med < .012 ? Math.round(med) : +med.toFixed(1);
   return { ratio: r, mpu: r * PT, agree: bn, of: votes.length };
 }
@@ -205,5 +219,7 @@ export function slabOutline(walls, openings = [], roomMax = 400, close = 0) {
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
   for (const w of walls) { const h = w.t / 2; x0 = Math.min(x0, w.x0 - h, w.x1 - h); x1 = Math.max(x1, w.x0 + h, w.x1 + h); z0 = Math.min(z0, w.z0 - h, w.z1 - h); z1 = Math.max(z1, w.z0 + h, w.z1 + h) }
   if (!isFinite(x0)) return [];
-  return slabRects({ walls, openings, footprint: { x0: x0 - close, z0: z0 - close, x1: x1 + close, z1: z1 + close } }, roomMax, 0.2, close);
+  // beside a slanted wall the edge is made of small steps: finer ones, kept under the wall
+  const slant = walls.some(w => Math.min(Math.abs(w.x1 - w.x0), Math.abs(w.z1 - w.z0)) > 0.3);
+  return slabRects({ walls, openings, footprint: { x0: x0 - close, z0: z0 - close, x1: x1 + close, z1: z1 + close } }, roomMax, slant ? 0.1 : 0.2, close, slant ? 0.09 : 0);
 }

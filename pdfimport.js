@@ -2,8 +2,8 @@
 // Reads every sheet's title, finds the floor plans, works out each one's real scale from its own dimensions,
 // finds the walls (heavy lines), windows (light lines in line with walls), doors and other openings, splits a
 // sheet into buildings, and places each building on the site by matching its room names with the overall plan.
-import { extract, weights, autoWeight, detect, findScale, readLevels } from './trace.js';
-import { fuse } from './fuse.js';
+import { extract, weights, autoWeight, detect, findScale, readLevels, textItems, printedScale, parseLen } from './trace.js';
+import { fuse, register, runs } from './fuse.js';
 
 const PT = 0.0254 / 72;
 const ROLE = t => /FOUNDATION/i.test(t) ? 'foundation' : /ROOF/i.test(t) ? 'roof' : /ELEVATION/i.test(t) && !/PLAN/i.test(t.replace(/ELEVATION PLAN/i, '')) ? 'elevation' : /SECTION/i.test(t) && !/PLAN/i.test(t) ? 'section' : /ELECTRICAL|PLUMBING|DRAINAGE|LIGHTING|POWER/i.test(t) ? 'services' : /SITE/i.test(t) ? 'site' : /PLAN/i.test(t) ? 'plan' : 'other';
@@ -13,34 +13,65 @@ export async function readSet(pdf, OPS, progress = () => { }) {
   for (let n = 1; n <= pdf.numPages; n++) {
     progress('Reading sheet ' + n + ' of ' + pdf.numPages, n / pdf.numPages * 0.35);
     const page = await pdf.getPage(n), vp = page.getViewport({ scale: 1 }), tc = await page.getTextContent();
-    const items = tc.items.filter(i => i.str.trim()).map(i => { const [x, y] = vp.convertToViewportPoint(i.transform[4], i.transform[5]); return { s: i.str.trim(), x, y, h: Math.hypot(i.transform[2], i.transform[3]), w: i.width || 0, rot: Math.abs(i.transform[1]) > Math.abs(i.transform[0]) } });
-    const lab = items.find(i => /^sheet\s*title:?$/i.test(i.s));
-    let title = lab ? items.filter(i => Math.abs(i.x - lab.x) < 40 && i.y > lab.y + 5 && i.y < lab.y + 60).sort((a, b) => a.y - b.y).map(i => i.s).join(' ') : '';
+    const items = textItems(tc, vp);
+    const lab = items.find(i => /^(?:sheet|drawing|dwg\.?|drg\.?)?\s*(?:title|name)\s*:?$/i.test(i.s) && (i.x > vp.width * 0.6 || i.y > vp.height * 0.7));
+    let title = lab ? items.filter(i => Math.abs(i.x - lab.x) < 40 && i.y > lab.y + 5 && i.y < lab.y + 60 && !/^(?:(?:SHEET|DRAWING|DWG|DRG|JOB|PROJECT|REV|REVISION)\.?\s*(?:NO|NUMBER|#)?\.?|SCALE|DATE|DRAWN|CHECKED|DESIGNED?|APPROVED|CLIENT)\b\s*(?:BY|NO\.?)?\s*:?$/i.test(i.s)).sort((a, b) => a.y - b.y).map(i => i.s).join(' ') : '';
     if (!title) { const big = items.filter(i => /PLAN|ELEVATION|SECTION|DETAIL|SCHEDULE/i.test(i.s) && i.s.length < 50).sort((a, b) => b.h - a.h)[0]; title = big ? big.s : '' }
     title = title.replace(/\s+/g, ' ').trim();
-    const no = (items.find(i => /^[AS]-?\d{2,3}$/.test(i.s) && i.x > vp.width * 0.8) || {}).s || '';
+    const no = (items.find(i => /^[AS]-?\d{2,3}$/.test(i.s) && i.x > vp.width * 0.8) || items.find(i => /^[A-Z]{1,3}[-.]?\d{1,3}(?:\.\d)?$/.test(i.s) && lab && Math.hypot(i.x - lab.x, i.y - lab.y) < 200) || {}).s || '';
     sheets.push({ n, title, no, role: ROLE(title), items, vp, lab });
   }
   const plans = sheets.filter(s => s.role === 'plan');
   let k = 0;
   for (const s of plans) { progress('Finding walls on sheet ' + s.n + (s.title ? ' (' + s.title + ')' : ''), 0.35 + 0.55 * (k++ / Math.max(1, plans.length))); Object.assign(s, await analyse(await pdf.getPage(s.n), s, OPS)) }
   progress('Reading levels from the sections', 0.92);
-  let levels = null; try { levels = await readLevels(pdf) } catch (e) { /* none */ }
+  let levels = null; try { levels = levelsFrom(sheets) || await readLevels(pdf) } catch (e) { /* none */ }
   place(plans);
-  const site = plans.find(s => s.site), areas = site ? findAreas(site) : [];
+  // no overall plan, but one plan that holds the ground floor: that plan is the site
+  let site = plans.find(s => s.site); if (!site) { const g = plans.filter(s => s._data && (s.buildings || []).some(b => !(b.floor > 0))), up = plans.filter(s => s._data && !g.includes(s)); if (g.length === 1 || g.length && !up.length && false) { site = g[0]; site.self = true; for (const b of site.buildings) b.place = b.floor > 0 ? null : { rot: 0, dx: 0, dz: 0, e: 0, n: 0, by: 'its own sheet' } } }
+  const areas = site ? findAreas(site) : [];
   const R = { sheets, plans, levels, areas };
   try { await fuse(pdf, OPS, R, analyse, progress) } catch (e) { console.warn('fuse', e) }
+  stack(plans);
   for (const s of plans) delete s._data;
   return R;
+}
+
+// floor and roof levels written on the sections and elevations, whatever words and units they use (metres above the ground)
+const FLOOR_RE = [/\bBASEMENT\b|\bLOWER\s+(?:GROUND|FLOOR|LEVEL)/i, /\bGROUND\s+(?:FLOOR|FLR)|\bMAIN\s+(?:FLOOR|LEVEL)/i, /\b(?:FIRST|1ST|UPPER)\s+(?:FLOOR|FLR|LEVEL)/i, /\b(?:SECOND|2ND)\s+(?:FLOOR|FLR|LEVEL)/i, /\b(?:THIRD|3RD)\s+(?:FLOOR|FLR|LEVEL)/i, /\b(?:FOURTH|4TH)\s+(?:FLOOR|FLR|LEVEL)/i];
+const floorOf = t => { const i = FLOOR_RE.findIndex(r => r.test(t || '')); return i < 0 ? null : i - 1 };
+function levelsFrom(sheets) {
+  const val = t => { const m = /([-+±]?)\s*((?:\d{1,3}\s*'\s*-?\s*\d{0,2}(?:\s+\d+\/\d+)?\s*"?)|\d{1,3}\.\d{1,3}|\d{1,2},\d{3}|\d{1,5})\s*(?:mm|m)?\.?$/i.exec(t.trim().replace(/[′’]/g, "'").replace(/[″”“]/g, '"')); if (!m) return null; const sg = m[1] === '-' ? -1 : 1, q = m[2].trim(), f = /'/.test(q) ? (/^0\s*'\s*-?\s*0?\s*"?$/.test(q) ? 0 : parseLen(q)) : /\./.test(q) ? +q : +q.replace(',', '') / 1000; return f == null ? null : sg * f };
+  const K = [['ground', /\bGROUND\s+(?:LEVEL|LINE)|\b(?:FINISHED|NATURAL|EXISTING)\s+(?:GROUND|GRADE)|\bGRADE\b|^N?\.?G\.?\s?L\.?(?![A-Z])|^GROUND\b(?!\s+FL)/i], ['top', /\bB\.?\s?O\.?\s?S\b|\bWALL\s*PLATE|\bCEILING|\bSOFFIT|\bU\/S|\bUNDERSIDE|\bRING\s?BEAM|\bT\.?\s?O\.?\s?W\b|\bTOP\s+OF\s+WALL|\bEAVES?\b|\bBELT\s?(?:BEAM|COURSE)/i], ['roof', /\bROOF\b|\bT\.?\s?O\.?\s?R\b/i], ['f0', /\bF\.?\s?F\.?\s?L\b|\bFLOOR\s+LEVEL|\bFINISH(?:ED)?\s+FLOOR|\bF\.?F\.?E\b/i]], got = {};
+  for (const s of sheets.filter(s => /section|elevation/.test(s.role))) for (const i of s.items) { if (i.s.length > 44 || i.rot) continue; const fl = floorOf(i.s), k = fl != null && fl >= 0 && !/PLAN|SLAB|FINISH/i.test(i.s) ? 'F' + fl : (K.find(([, r]) => r.test(i.s)) || [])[0]; if (!k) continue; if (i.s.replace(/[-+±\d.,'"\s]|mm|m$/gi, '').length > 26) continue; let v = val(i.s.replace(/^.*?(?:1ST|2ND|3RD|4TH)/i, ''));
+      if (v == null) { let bd = 46; for (const q of s.items) { if (q === i || q.rot || !/^[-+±]?\s*\d/.test(q.s) || q.s.length > 12) continue; const dx = q.x > i.x + i.w ? q.x - i.x - i.w : q.x + q.w < i.x ? i.x - q.x - q.w : 0, dy = Math.abs(q.y - i.y), d = dx + dy * 1.4; if (dy < 24 && d < bd) { const w = val(q.s); if (w != null) { bd = d; v = w } } } } if (v != null && Math.abs(v) < 60) (got[k] ||= []).push(v) }
+  const mode = a => { if (!a?.length) return null; const c = {}; let b = a[0]; for (const x of a) { const k = x.toFixed(2); c[k] = (c[k] || 0) + 1; if (c[k] > (c[b.toFixed(2)] || 0)) b = x } return b };
+  if (!got.F0 && got.F1 && got.F2) { for (const i of [0, 1, 2, 3]) got['F' + i] = got['F' + (i + 1)]; delete got.F4 } // first and second floor, with nothing called ground
+  const g = mode(got.ground) ?? 0, f0 = mode(got.F0) ?? mode(got.f0) ?? mode(got.F1); if (f0 == null) return null; const up = [1, 2, 3, 4].map(i => mode(got['F' + i])).filter(v => v != null && v > f0 + 1.5), last = up.length ? up[up.length - 1] : f0, tops = a => (a || []).filter(v => v > last + 1.5), t = mode(tops(got.top)), rf = mode(tops(got.roof)), bos = t ?? (rf != null ? rf - 0.15 : null), h = up.length ? up[0] - f0 - 0.15 : bos != null ? bos - f0 : null; if (h == null || h < 1.8 || h > 15) return null;
+  const r = v => Math.round(v * 1000) / 1000; return { floor: r(f0 - g), bos: r((bos ?? f0 + h) - g), height: r(h), floors: [f0, ...up].map(v => r(v - f0)), topHeight: bos != null ? r(bos - last) : r(h) };
+}
+
+// upper floors sit on the floor below: match their walls with it and give them its place
+const FNAME = ['Ground floor', 'First floor', 'Second floor', 'Third floor', 'Fourth floor'];
+function stack(plans) {
+  const all = plans.filter(s => !s.site).flatMap(s => s.buildings || []), base = b => b.name.replace(/\b(?:GROUND|MAIN|FIRST|SECOND|THIRD|FOURTH|UPPER|LOWER|BASEMENT|1ST|2ND|3RD|4TH|PROPOSED|TYPICAL)\b/gi, '').replace(/\bFLOOR\b|\bLEVEL\b/gi, '').replace(/\s+/g, ' ').trim();
+  // "first floor" is the lowest floor where nothing is called ground
+  const fl = all.map(b => b.floor).filter(f => f != null), low = fl.length ? Math.min(...fl) : 0; for (const b of all) b.floor = b.floor == null ? 0 : b.floor - low;
+  if (!all.some(b => b.floor > 0)) { for (const b of all) b.name = b.name.replace(/^PROPOSED\s*/i, '') || 'Building'; return }
+  for (const b of all.filter(b => b.floor > 0).sort((p, q) => p.floor - q.floor)) { const under = all.filter(o => o.floor === b.floor - 1), same = under.filter(o => base(o) === base(b)); let best = null; for (const o of same.length ? same : under) { const f = register(runs(b.walls), runs(o.walls), { tol: 0.12 }); if (f && (!best || f.share > best.share)) best = { ...f, o } }
+    if (!best || best.share < 0.3) { const o = (same.length ? same : under)[0]; if (!o) { b.floor = 0; continue } best = { o, dx: o.bbox.x0 - b.bbox.x0, dz: o.bbox.z0 - b.bbox.z0 } } const o = best.o; o.place ||= { rot: 0, dx: 0, dz: 0, by: 'its own sheet' }; const c = Math.round(Math.cos(o.place.rot * Math.PI / 180)), n = Math.round(Math.sin(o.place.rot * Math.PI / 180)); b.place = { rot: o.place.rot, dx: best.dx * c - best.dz * n + o.place.dx, dz: best.dx * n + best.dz * c + o.place.dz, by: 'the floor below' } }
+  for (const b of all) { const k = base(b); b.name = k ? (b.floor > 0 ? k + ' ' + FNAME[b.floor].toLowerCase() : k) : FNAME[b.floor] || 'Building' }
 }
 
 export async function analyse(page, s, OPS) {
   const W = s.vp.width, H = s.vp.height, raw = await extract(page, OPS);
   const box = { x0: 0, y0: 0, x1: W, y1: H };
-  if (s.lab && s.lab.x > W * 0.7) box.x1 = s.lab.x - 15; else if (s.lab && s.lab.y > H * 0.7) box.y1 = s.lab.y - 15;
+  // the title block: cut off at its own border line where there is one
+  if (s.lab) { const V = raw.segs.filter(g => Math.abs(g.x0 - g.x1) < 1 && Math.abs(g.y1 - g.y0) > H * 0.6 && g.x0 > W * 0.6 && g.x0 < s.lab.x + 2), L = raw.segs.filter(g => Math.abs(g.y0 - g.y1) < 1 && Math.abs(g.x1 - g.x0) > W * 0.6 && g.y0 > H * 0.6 && g.y0 < s.lab.y + 2), by = L.length ? Math.max(...L.map(g => g.y0)) : null;
+    if (s.lab.x > W * 0.7 && (V.length || by == null)) box.x1 = s.lab.x - 15; else if (by != null && by < H * 0.97) box.y1 = by - 2; else if (s.lab.y > H * 0.7) box.y1 = s.lab.y - 15 }
   const data = { segs: raw.segs.filter(g => Math.hypot(g.x1 - g.x0, g.y1 - g.y0) < Math.max(W, H) * 0.45), arcs: raw.arcs, fills: raw.fills, all: raw.segs };
   const sc = await findScale(page, data, box);
-  const printed = (s.items.map(i => i.s.match(/^1\s?:\s?(\d{2,4})$/)).find(Boolean) || [])[1];
+  const printed = printedScale(s.items);
   const ratio = sc?.ratio || (printed ? +printed : null);
   if (!ratio) return { ratio: null, groups: [], box, why: 'no scale found' };
   const mpu = ratio * PT;
@@ -70,14 +101,23 @@ function scan(s, data, box, mpu, minLen = 12) {
   const ws = weights(data, box, mpu);
   const ox = box.x0, oy = box.y0, toM = (x, y) => ({ x: (x - ox) * mpu, z: (y - oy) * mpu });
   // every line weight that pairs up at wall thickness; on each wall line the heaviest pieces are wall, lighter ones in line are glazing
-  const all = [], allOpen = [];
-  for (const g of ws) { if (g.len < 4) continue; const thin = g.w < 0.4, r = detect(data, box, mpu, { weight: g.w, weightTol: 0.02, tMin: 0.05 });
+  const all = [], allOpen = [], wallW = autoWeight(ws) || 1, thinLim = Math.min(0.4, wallW * 0.8), plain = wallW < 0.4;
+  // walls drawn as solid shapes: their edges paired at wall thickness. Solid squares standing alone are columns.
+  const dark = c => { const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c || ''); return m && (parseInt(m[1], 16) * 0.3 + parseInt(m[2], 16) * 0.59 + parseInt(m[3], 16) * 0.11) < 190 }, area = p => Math.abs(p.reduce((t, [a, b]) => t + a[0] * b[1] - b[0] * a[1], 0)) / 2;
+  const fillS = [], cols = []; for (const f of data.fills || []) { if (!f.p || !dark(f.c) || isRed(f.c) || f.x0 < box.x0 || f.x1 > box.x1 || f.y0 < box.y0 || f.y1 > box.y1) continue; const w = (f.x1 - f.x0) * mpu, h = (f.y1 - f.y0) * mpu;
+    if (w > 0.14 && h > 0.14 && w < 1.05 && h < 1.05 && Math.abs(w - h) < 0.35 * Math.max(w, h) && area(f.p) > 0.93 * (f.x1 - f.x0) * (f.y1 - f.y0)) { const C = toM((f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2); if (!cols.some(c => Math.hypot(c.x - C.x, c.z - C.z) < 0.1)) cols.push({ ...C, s: Math.round((w + h) / 2 * 100) / 100 }); continue }
+    if (Math.max(w, h) < 0.3) continue; for (const [a, b] of f.p) if (Math.hypot(b[0] - a[0], b[1] - a[1]) * mpu > 0.05) fillS.push({ x0: a[0], y0: a[1], x1: b[0], y1: b[1], w: 50 }) }
+  if (fillS.length) { const r = detect({ segs: fillS, arcs: [] }, box, mpu, { weight: 50, weightTol: 1, tMin: 0.07, tMax: 0.42 }), sum = ws => ws.reduce((t, x) => t + Math.hypot(x.x1 - x.x0, x.z1 - x.z0), 0), fl = sum(r.walls.filter(x => !x.col)), hv = sum(detect(data, box, mpu, { weight: wallW, weightTol: 0.02, tMin: 0.05 }).walls.filter(x => !x.col));
+    // solid walls outrank outlines only where most of the walls are drawn solid; a few filled pieces among outlined walls are just wall
+    if (fl > 10) for (const x of r.walls) all.push({ ...x, lw: fl > hv * 0.6 ? 50 : wallW, thin: false }) }
+  for (const g of ws) { if (g.len < 4) continue; const thin = g.w < thinLim, r = detect(data, box, mpu, { weight: g.w, weightTol: 0.02, tMin: 0.05 });
     // thin lines pair up in hatching and furniture too, so only long thin runs count (window bands drawn thin)
     for (const x of r.walls) { if (thin && (x.col || Math.hypot(x.x1 - x.x0, x.z1 - x.z0) < 1.5)) continue; all.push({ ...x, lw: g.w, thin }) }
     if (!thin) for (const o of r.openings) allOpen.push(o) }
   // opening tags (D1, W3 …) in metres
   const tags = s.items.filter(i => /^[A-Z]?[DW]\d{1,2}[A-Z]?$/i.test(i.s)).map(i => ({ s: i.s.toUpperCase(), k: i.s.toUpperCase().replace(/^[A-Z](?=[DW])/, '')[0], ...toM(i.x + i.w / 2, i.y - i.h / 2) }));
-  const labels = s.items.filter(i => i.h >= 8 && /[A-Z]{3,}/.test(i.s) && i.s.length <= 30 && !/PLAN|SCALE|SLAB|CONCRETE|FINISH|MESH|COLOR|CLIENT|NOTE|SEE |DETAIL|SECTION/i.test(i.s) && i.x < box.x1).map(i => ({ s: i.s.toUpperCase(), h: i.h * mpu, rot: !!i.rot, ...toM(i.x, i.y) }));
+  const ROOM = /\b(BED|BEDROOM|BATH|BATHROOM|KITCHEN|LIVING|DINING|OFFICE|ROOM|STORE|STORAGE|CLASS|CLASSROOM|TOILET|W\.?C|HALL|LOBBY|LOUNGE|STUDY|LAUNDRY|GARAGE|PORCH|CLOSET|PANTRY|CORRIDOR|LAB|LIBRARY|RECEPTION|WAITING|STAGE|PASSAGE|FOYER|VERANDAH?|PATIO|WARD|PHARMACY)\b/i;
+  const labels = s.items.filter(i => (i.h >= 8 || i.h * mpu > 0.16 && ROOM.test(i.s)) && (/[A-Z]{3,}/.test(i.s) || /^[A-Z][a-z]/.test(i.s) && ROOM.test(i.s)) && i.s.length <= 30 && !/PLAN|SCALE|SLAB|CONCRETE|FINISH|MESH|COLOR|CLIENT|NOTE|SEE |DETAIL|SECTION/i.test(i.s) && i.x < box.x1).map(i => ({ s: i.s.toUpperCase(), h: i.h * mpu, rot: !!i.rot, ...toM(i.x, i.y) }));
   const pieces = all.map(w => ({ ...line(w), kind: w.col ? 'pier' : 'wall' }));
   const opens = allOpen.map(o => ({ ...line(o), kind: o.kind }));
   // every drawn line in metres, by direction, to check what is drawn in a gap between two wall pieces
@@ -88,11 +128,16 @@ function scan(s, data, box, mpu, minLen = 12) {
   for (const g of data.segs) { if (Math.hypot(g.x1 - g.x0, g.y1 - g.y0) * mpu > 0.4) continue; for (const [x, y] of [[g.x0, g.y0], [g.x1, g.y1]]) { const P = toM(x, y); sp(P.x, P.z) } }
   const curves = data.arcs.filter(c => c.a && c.r * mpu > 0.35 && c.r * mpu < 2.2).map(c => [toM(...c.a), toM(...c.b)]);
   const swings = { near(x, z, r) { const out = []; for (let i = Math.floor((x - r) / cell); i <= Math.floor((x + r) / cell); i++) for (let j = Math.floor((z - r) / cell); j <= Math.floor((z + r) / cell); j++) { const l = sg.get(i + ',' + j); if (l) out.push(...l) } return out }, curves };
-  const buildings = groupPieces(pieces).map(ps => assemble(ps, opens, tags, raw, swings)).filter(b => b.walls.length >= (minLen ? 4 : 1) && b.len >= minLen);
+  // an open door leaf is two close lines too, but a swing starts at its tip: that is a door, not a bit of wall
+  for (let i = pieces.length - 1; i >= 0; i--) { const p = pieces[i], L = p.b - p.a; if (p.kind === 'wall' && L > 0.55 && L < 1.3 && p.t < 0.125 && swingOf(swings, p.deg, p.v, p.a, p.b).sw) { pieces.splice(i, 1) } }
+  // where every line has one weight, glass is told from wall by the line drawn down its middle
+  if (plain) for (const p of pieces) { const mid = (raw[p.deg] || []).filter(r => Math.abs(r.v - p.v) < p.t * 0.25 + 0.005 && r.b > p.a && r.a < p.b).map(r => [Math.max(r.a, p.a), Math.min(r.b, p.b)]).sort((a, b) => a[0] - b[0]); let c = 0, e = p.a; for (const [a, b] of mid) if (b > e) { c += b - Math.max(a, e); e = b } if (p.b - p.a > 0.4 && c > 0.8 * (p.b - p.a)) p.kind = 'glass'; else if (p.b - p.a > 0.4 && pieces.some(q => q.deg === p.deg && q.t > 1.5 * p.t && Math.abs(q.v - p.v) < q.t * 0.35 && (Math.abs(q.a - p.b) < 0.1 || Math.abs(q.b - p.a) < 0.1))) p.kind = 'glass' }
+  const buildings = groupPieces(pieces, raw).map(ps => assemble(ps, opens, tags, raw, swings)).filter(b => b.walls.length >= (minLen ? 4 : 1) && b.len >= minLen);
   // name each building: a big BLOCK label inside, else a PLAN title just below it, else the sheet title
   for (const b of buildings) {
     const inside = s.items.filter(i => /^BLOCK\s+[A-Z0-9]+$/i.test(i.s)).map(i => ({ i, ...toM(i.x, i.y) })).filter(p => p.x >= b.bbox.x0 && p.x <= b.bbox.x1 && p.z >= b.bbox.z0 && p.z <= b.bbox.z1).sort((a, c) => c.i.h - a.i.h)[0];
     const below = s.items.filter(i => /PLAN/i.test(i.s) && i.x < box.x1).map(i => ({ i, ...toM(i.x, i.y) })).filter(p => p.z > b.bbox.z1 - 0.3 && p.z < b.bbox.z1 + 160 * mpu && p.x + p.i.w * mpu > b.bbox.x0 - 2 && p.x < b.bbox.x1 + 2).sort((a, c) => a.z - c.z)[0];
+    b.floor = floorOf(below ? below.i.s : '') ?? floorOf(s.title); b.cols = cols.filter(c => c.x > b.bbox.x0 - 0.6 && c.x < b.bbox.x1 + 0.6 && c.z > b.bbox.z0 - 0.6 && c.z < b.bbox.z1 + 0.6);
     b.name = inside ? inside.i.s.toUpperCase() : below ? below.i.s.toUpperCase().replace(/\s*FLOOR PLAN$|\s*PLAN$/, '').trim() : s.title.replace(/\s*FLOOR PLAN$|\s*PLAN$/i, '').trim() || 'Building';
     b.labels = labels.filter(l => l.x >= b.bbox.x0 - 1 && l.x <= b.bbox.x1 + 1 && l.z >= b.bbox.z0 - 1 && l.z <= b.bbox.z1 + 1);
     b.mpu = mpu; b.origin = { x: ox, y: oy };
@@ -111,13 +156,16 @@ function line(p) {
 const pt = (deg, u, v) => { const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t); return { x: u * c - v * s, z: u * s + v * c } };
 
 // pieces within 1.2 m of each other belong to the same building
-function groupPieces(ps) {
+function groupPieces(ps, raw = {}) {
   const par = ps.map((_, i) => i), f = i => par[i] === i ? i : (par[i] = f(par[i])), cell = 3, grid = new Map();
   const ends = p => { const A = pt(p.deg, p.a, p.v), B = pt(p.deg, p.b, p.v); return [A, B] };
   ps.forEach((p, i) => { const [A, B] = ends(p); p._A = A; p._B = B; for (let a = Math.floor(Math.min(A.x, B.x) / cell); a <= Math.floor(Math.max(A.x, B.x) / cell); a++) for (let b = Math.floor(Math.min(A.z, B.z) / cell); b <= Math.floor(Math.max(A.z, B.z) / cell); b++) { const k = a + ',' + b; (grid.get(k) || grid.set(k, []).get(k)).push(i) } });
   const sd = (P, p) => { const dx = p._B.x - p._A.x, dz = p._B.z - p._A.z, L2 = dx * dx + dz * dz; let t = L2 ? ((P.x - p._A.x) * dx + (P.z - p._A.z) * dz) / L2 : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(P.x - p._A.x - dx * t, P.z - p._A.z - dz * t) };
   const near = (p, q) => Math.min(sd(p._A, q), sd(p._B, q), sd(q._A, p), sd(q._B, p)) < 1.2;
   for (const [k, list] of grid) { const [a, b] = k.split(',').map(Number), cand = new Set(); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const q of grid.get((a + i) + ',' + (b + j)) || []) cand.add(q); for (const i of list) for (const j of cand) if (j > i && f(i) !== f(j) && near(ps[i], ps[j])) par[f(i)] = f(j) }
+  // two pieces of one wall line with a window drawn between them belong together too
+  const by = new Map(); ps.forEach((p, i) => { const k = p.deg; (by.get(k) || by.set(k, []).get(k)).push(i) });
+  for (const ix of by.values()) { ix.sort((i, j) => ps[i].v - ps[j].v || ps[i].a - ps[j].a); for (let m = 0; m < ix.length; m++) for (let n = m + 1; n < ix.length && ps[ix[n]].v - ps[ix[m]].v < 0.06; n++) { let p = ps[ix[m]], q = ps[ix[n]]; if (p.a > q.a) [p, q] = [q, p]; const g = q.a - p.b; if (g < 0.5 || g > 4 || f(ix[m]) === f(ix[n]) || p.thin || q.thin) continue; const on = (raw[p.deg] || []).filter(r => Math.abs(r.v - p.v) < p.t / 2 + 0.03 && r.b > p.b + 0.05 && r.a < q.a - 0.05); let c = 0, e = p.b; for (const r of on.sort((a, b) => a.a - b.a)) { const b = Math.min(r.b, q.a); if (b > e) { c += b - Math.max(r.a, e); e = b } } if (c > 0.85 * g && on.some(r => Math.abs(r.v - p.v) < p.t * 0.3 && r.b - r.a > 0.5)) par[f(ix[m])] = f(ix[n]) } }
   const G = {}; ps.forEach((p, i) => (G[f(i)] ||= []).push(p)); return Object.values(G);
 }
 
@@ -126,8 +174,10 @@ function groupPieces(ps) {
 function swingOf(sw, deg, v, a, b, ends = ['a', 'b']) {
   let best = null; const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
   for (const e of ends) { const u0 = e === 'a' ? a : b, du = e === 'a' ? 1 : -1, H = pt(deg, u0, v), w = b - a, P = sw.near(H.x, H.z, w * 1.2);
-    for (const side of [1, -1]) { let n = 0; const seen = new Set();
-      for (const [x, z] of P) { const X = ((x - H.x) * c + (z - H.z) * s) * du, Y = (-(x - H.x) * s + (z - H.z) * c) * side, r = Math.hypot(X, Y); if (X < 0.1 * w || Y < 0.2 * w || r < 0.84 * w || r > 1.16 * w) continue; const k = Math.round(Math.atan2(Y, X) * 14); if (!seen.has(k)) { seen.add(k); n++ } }
+    for (const side of [1, -1]) { let n = 0; const seen = new Set(), rs = [[], [], [], []];
+      for (const [x, z] of P) { const X = ((x - H.x) * c + (z - H.z) * s) * du, Y = (-(x - H.x) * s + (z - H.z) * c) * side, r = Math.hypot(X, Y); if (X < 0.1 * w || Y < 0.2 * w || r < 0.84 * w || r > 1.16 * w) continue; const k = Math.round(Math.atan2(Y, X) * 14); if (!seen.has(k)) { seen.add(k); n++ } rs[Math.max(0, Math.min(3, Math.floor((Math.atan2(Y, X) - 0.2) / 0.32)))].push(r / w) }
+      // a real swing runs the whole quarter circle at one radius; a socket symbol or a letter beside the wall does not
+      if (!rs.every(l => l.length)) n = 0; else { const all = rs.flat().sort((p, q) => p - q), m = all[all.length >> 1]; if (!rs.every(l => l.some(r => Math.abs(r - m) < 0.08))) n = 0 }
       for (const [A, B] of sw.curves) for (const [p, q] of [[A, B], [B, A]]) { const X1 = ((p.x - H.x) * c + (p.z - H.z) * s) * du, Y1 = (-(p.x - H.x) * s + (p.z - H.z) * c) * side, X2 = ((q.x - H.x) * c + (q.z - H.z) * s) * du, Y2 = (-(q.x - H.x) * s + (q.z - H.z) * c) * side; if (Math.abs(X1 - w) < 0.2 * w && Math.abs(Y1) < 0.2 * w && Math.abs(X2) < 0.2 * w && Math.abs(Y2 - w) < 0.25 * w) n += 12 }
       if (n >= 5 && (!best || n > best.n)) best = { n, hs: e, sw: side } } }
   return best ? { hs: best.hs, sw: best.sw } : {};
@@ -149,16 +199,22 @@ function assemble(ps, opens, tags, raw = {}, swings = null) {
     // chains: keep joining while the gap is small or is a recognised opening
     let ch = null; const chains = [];
     for (const x of iv) {
-      if (ch && (x.a - ch.b <= 0.7 || lo.some(o => o.a <= ch.b + 0.15 && o.b >= x.a - 0.15) || (x.a - ch.b <= 3.2 && tagAt(pt(L.deg, (ch.b + x.a) / 2, v), 1.4)))) { ch.b = Math.max(ch.b, x.b); ch.iv.push(x) }
+      if (ch && (x.a - ch.b <= 0.7 || lo.some(o => o.a <= ch.b + 0.15 && o.b >= x.a - 0.15) || (x.a - ch.b <= 3.2 && tagAt(pt(L.deg, (ch.b + x.a) / 2, v), 1.4)) || (swings && x.a - ch.b < 2.4 && swingOf(swings, L.deg, v, ch.b, x.a).sw))) { ch.b = Math.max(ch.b, x.b); ch.iv.push(x) }
       else { ch = { a: x.a, b: x.b, iv: [x] }; chains.push(ch) }
     }
     // a longer gap along the same wall where lines are still drawn on the wall's faces (fittings against it, a wall drawn
     // lighter): carry the wall through, as a window or door if one is marked there
     const faces = (raw[L.deg] || []).filter(r => Math.abs(r.v - v) <= t / 2 + 0.08);
+    // lines running through a gap inside the wall's thickness: a window's glass
+    const through = (a, b, mid = t / 2 + 0.03) => { let c = 0, e = a; for (const r of (raw[L.deg] || []).filter(r => Math.abs(r.v - v) < mid && r.b > a && r.a < b).sort((p, q) => p.a - q.a)) { const z = Math.min(r.b, b); if (z > e) { c += z - Math.max(r.a, e); e = z } } return c > 0.8 * (b - a) };
+    // doors drawn swinging in a gap: one across it, a double door meeting in the middle, or two single doors with a column between
+    const doorsIn = (a, b) => { if (!swings || b - a < 0.55) return null; const w = b - a, one = swingOf(swings, L.deg, v, a, b); if (w < 1.5 && one.sw) return { n: 1 }; const at = (p, q, e) => { const r = swingOf(swings, L.deg, v, p, q); return r.sw ? r : null }; if (w > 1.2 && w < 2.6) { const p = at(a, a + w / 2), q = at(b - w / 2, b); if (p && q && p.hs === 'a' && q.hs === 'b' && p.sw === q.sw) return { n: 2, sw: p.sw } } if (w > 1.55 && w < 3.4) for (let d = 0.7; d <= 1.25; d += 0.05) { if (2 * d > w - 0.05) break; const p = at(a, a + d), q = at(b - d, b); if (p && q) return { n: 2, pair: d, p, q } } return one.sw && w < 1.7 ? { n: 1 } : null };
     for (let k = 0; k + 1 < chains.length; k++) { const c1 = chains[k], c2 = chains[k + 1], g = c2.a - c1.b; if (g <= 0.7 || g > 4.5) continue;
       const iv = faces.filter(r => r.b > c1.b && r.a < c2.a).map(r => [Math.max(r.a, c1.b), Math.min(r.b, c2.a)]).sort((p, q) => p[0] - q[0]); let cov = 0, e = c1.b; for (const [p, q] of iv) { if (q > e) { cov += q - Math.max(p, e); e = q } }
       if (cov < 0.6 * g) continue; const tg = tagAt(pt(L.deg, (c1.b + c2.a) / 2, v), 1.6);
-      if (tg?.k !== 'D') c1.iv.push({ a: c1.b, b: c2.a, glass: tg?.k === 'W' });
+      if (tg?.k !== 'D') { const mid = []; if (!tg) for (const r of (raw[L.deg] || []).filter(r => Math.abs(r.v - v) < t * 0.3 && r.b > c1.b && r.a < c2.a).sort((p, q) => p.a - q.a)) { const a = Math.max(r.a, c1.b), b = Math.min(r.b, c2.a), l = mid[mid.length - 1]; if (l && a - l[1] < 0.12) l[1] = Math.max(l[1], b); else mid.push([a, b]) }
+        // glass drawn down the middle of parts of the gap: windows there, wall between
+        let at = c1.b; for (const [a, b] of mid.filter(m => m[1] - m[0] >= 0.6)) { if (a - at > 0.05) c1.iv.push({ a: at, b: a, glass: false }); c1.iv.push({ a, b, glass: true, sure: true }); at = b } if (c2.a - at > 0.02) c1.iv.push({ a: at, b: c2.a, glass: tg?.k === 'W' }) }
       c1.b = c2.b; c1.iv.push(...c2.iv); chains.splice(k + 1, 1); k--; }
     for (const c of chains) {
       // window runs hanging past the last solid piece are leader or extension lines unless a window tag sits beside them
@@ -171,22 +227,35 @@ function assemble(ps, opens, tags, raw = {}, swings = null) {
       const ops = [];
       // windows: glazing runs (mullion breaks under 0.3 m joined)
       const gl = c.iv.filter(x => x.glass).sort((a, b) => a.a - b.a), gm = [];
-      for (const g of gl) { const l = gm[gm.length - 1]; if (l && g.a - l.b < 0.3) l.b = Math.max(l.b, g.b); else gm.push({ a: g.a, b: g.b }) }
-      for (const g of gm) if (g.b - g.a >= 0.4) ops.push({ kind: 'window', a: g.a, b: g.b, src: 'glazing' });
+      for (const g of gl) { const l = gm[gm.length - 1]; if (l && g.a - l.b < 0.3) { l.b = Math.max(l.b, g.b); l.sure ||= g.sure } else gm.push({ a: g.a, b: g.b, sure: g.sure }) }
+      for (const g of gm) if (g.b - g.a >= 0.4) ops.push({ kind: 'window', a: g.a, b: g.b, src: g.sure ? 'glass' : 'glazing' });
       // gaps between pieces: doors and windows
       const solid = c.iv.slice().sort((a, b) => a.a - b.a); let reach = solid[0].b;
-      for (let i = 1; i < solid.length; i++) { const x = solid[i]; if (x.a - reach >= 0.55 && !ops.some(o => o.a < x.a && o.b > reach)) { const P = pt(L.deg, (reach + x.a) / 2, v), tg = tagAt(P), d = lo.find(o => o.a <= reach + 0.15 && o.b >= x.a - 0.15); ops.push({ kind: tg ? (tg.k === 'D' ? 'door' : 'window') : d ? d.kind : (x.a - reach <= 1.3 ? 'door' : 'window'), a: reach, b: x.a, src: tg ? 'tag' : 'gap' }) } reach = Math.max(reach, x.b) }
+      for (let i = 1; i < solid.length; i++) { const x = solid[i]; if (x.a - reach >= 0.55 && !ops.some(o => o.a < x.a && o.b > reach)) { const P = pt(L.deg, (reach + x.a) / 2, v), tg = tagAt(P), d = lo.find(o => o.a <= reach + 0.15 && o.b >= x.a - 0.15), seen = doorsIn(reach, x.a) ? 'door' : !tg && through(reach, x.a) ? 'window' : null; ops.push({ kind: seen === 'door' ? 'door' : tg ? (tg.k === 'D' ? 'door' : 'window') : seen ? seen : d ? d.kind : (x.a - reach <= 1.3 ? 'door' : 'window'), a: reach, b: x.a, src: tg ? 'tag' : 'gap' }) } reach = Math.max(reach, x.b) }
       // a short unmarked run of thin lines is an open door leaf or a fitting, not a window
       for (let i = ops.length - 1; i >= 0; i--) if (ops[i].src === 'glazing' && ops[i].b - ops[i].a < 1.1 && !markAt(pt(L.deg, (ops[i].a + ops[i].b) / 2, v), 'W')) ops.splice(i, 1);
+      // a window mark beside an unbroken wall with glass lines drawn inside it: a window above the height the plan is cut at
+      for (const g of tags) { if (g.k !== 'W') continue; const q = line({ x0: g.x, z0: g.z, x1: g.x + Math.cos(L.deg * Math.PI / 180), z1: g.z + Math.sin(L.deg * Math.PI / 180) }), u = Math.min(q.a, q.b), off = Math.abs(q.v - v); if (off > 1.3 || off < t / 2 || u < c.a || u > c.b || ops.some(o => o.a < u + 0.5 && o.b > u - 0.5)) continue;
+        // a pane is three or more lines of the same length side by side; a dashed grid line is not
+        const pane = new Map(); for (const r of raw[L.deg] || []) if (Math.abs(r.v - v) < t / 2 + 0.03 && r.b - r.a > 0.3 && r.b - r.a < 5) { const k = r.a.toFixed(2) + '|' + r.b.toFixed(2), m = pane.get(k) || pane.set(k, { a: r.a, b: r.b, o: new Set() }).get(k); m.o.add(Math.round(r.v * 50)) }
+        const runs = []; for (const r of [...pane.values()].filter(m => m.o.size > 2).sort((p, q) => p.a - q.a)) { const l = runs[runs.length - 1]; if (l && r.a - l.b < 0.3) l.b = Math.max(l.b, r.b); else runs.push({ a: r.a, b: r.b }) }
+        const r = runs.find(r => r.a < u + 0.6 && r.b > u - 0.6 && r.b - r.a > 0.4 && r.b - r.a < 5); if (r && !ops.some(o => o.a < r.b && o.b > r.a)) ops.push({ kind: 'window', a: Math.max(r.a, c.a + 0.05), b: Math.min(r.b, c.b - 0.05), src: 'tag' }) }
+      ops.sort((p, q) => p.a - q.a);
+      // a run read as glass but with doors drawn swinging in it
+      for (const o of ops) if (o.kind === 'window' && o.src !== 'tag' && doorsIn(o.a, o.b)) o.kind = 'door';
+      for (const o of ops.slice()) if (o.kind === 'door' && o.b - o.a > 1.55) { const d = doorsIn(o.a, o.b); if (d?.pair) ops.splice(ops.indexOf(o), 1, { ...o, b: o.a + d.pair, sg: d.p }, { ...o, a: o.b - d.pair, sg: d.q }); else if (d?.n === 2) o.sg = { hs: 'a', sw: d.sw } }
       const A = pt(L.deg, c.a, v), B = pt(L.deg, c.b, v);
-      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src, ...(o.kind === 'door' && swings ? { ...swingOf(swings, L.deg, v, o.a, o.b), ...(o.b - o.a > 1.55 ? { two: [0.82, 0.9, 0.98, 1.05].map(w => [swingOf(swings, L.deg, v, o.a, o.a + w), swingOf(swings, L.deg, v, o.b - w, o.b)]).sort((p, q) => (q[0].sw ? 1 : 0) + (q[1].sw ? 1 : 0) - (p[0].sw ? 1 : 0) - (p[1].sw ? 1 : 0))[0] } : {}) } : {}), tag: markAt(pt(L.deg, (o.a + o.b) / 2, v), o.kind === 'door' ? 'D' : 'W') })), deg: L.deg });
+      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src, ...(o.kind === 'door' && swings ? { ...(o.sg || swingOf(swings, L.deg, v, o.a, o.b)), ...(o.b - o.a > 1.55 ? { two: [0.82, 0.9, 0.98, 1.05].map(w => [swingOf(swings, L.deg, v, o.a, o.a + w), swingOf(swings, L.deg, v, o.b - w, o.b)]).sort((p, q) => (q[0].sw ? 1 : 0) + (q[1].sw ? 1 : 0) - (p[0].sw ? 1 : 0) - (p[1].sw ? 1 : 0))[0] } : {}) } : {}), tag: markAt(pt(L.deg, (o.a + o.b) / 2, v), o.kind === 'door' ? 'D' : 'W') })), deg: L.deg });
     }
   }
   // a short piece running right alongside a longer wall is part of that wall's drawing (a pier, a frame): drop it
   for (let i = walls.length - 1; i >= 0; i--) { const w = walls[i], L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1); if (L < 1e-6 || (L < 1.2 && w.openings.length)) continue; const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, mx = (w.x1 + w.x2) / 2, my = (w.y1 + w.y2) / 2;
     if (walls.some(o => { if (o === w) return false; const M = Math.hypot(o.x2 - o.x1, o.y2 - o.y1); if (M <= L) return false; const vx = (o.x2 - o.x1) / M, vy = (o.y2 - o.y1) / M; if (Math.abs(ux * vy - uy * vx) > 0.1) return false;
       const along = (mx - o.x1) * vx + (my - o.y1) * vy, off = Math.abs(-(mx - o.x1) * vy + (my - o.y1) * vx), lap = Math.min(M, along + L / 2) - Math.max(0, along - L / 2); return L < 1.2 ? along > -0.3 && along < M + 0.3 && off < (w.t + o.t) / 2 + 0.3 : lap > 0.7 * L && off < (w.t + o.t) / 2 + 0.12 })) walls.splice(i, 1) }
-  heal(walls, tagAt);
+  // a wall end closed off by its own end line, with nothing drawn beyond it, really does stop there
+  const stops = (x, y, ux, uy, t, ext) => { const deg = Math.round((Math.atan2(uy, ux) * 180 / Math.PI + 360) % 180) % 180, L0 = line({ x0: x, z0: y, x1: x + ux, z1: y + uy }), u = L0.a === line({ x0: x, z0: y, x1: x, z1: y }).a ? L0.a : L0.b, fw = L0.a === u ? 1 : -1, lo = fw > 0 ? u + 0.06 : u - ext + 0.06, hi = fw > 0 ? u + ext - 0.06 : u - 0.06; let c = 0, e = lo; for (const r of (raw[L0.deg] || []).filter(r => Math.abs(r.v - L0.v) < t / 2 + 0.04 && r.b > lo && r.a < hi).sort((p, q) => p.a - q.a)) { const b = Math.min(r.b, hi); if (b > e) { c += b - Math.max(r.a, e); e = b } } if (c > 0.5 * (hi - lo)) return false;
+    const pd = (L0.deg + 90) % 180, P = line({ x0: x, z0: y, x1: x + Math.cos(pd * Math.PI / 180), z1: y + Math.sin(pd * Math.PI / 180) }), pu = P.a; return (raw[pd] || []).some(r => Math.abs(r.v - P.v) < 0.05 && r.b - r.a > t * 0.7 && r.b - r.a < t + 0.3 && r.a < pu + 0.06 && r.b > pu - 0.06) };
+  heal(walls, tagAt, stops);
   let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9, len = 0; for (const w of walls) { x0 = Math.min(x0, w.x1, w.x2); x1 = Math.max(x1, w.x1, w.x2); z0 = Math.min(z0, w.y1, w.y2); z1 = Math.max(z1, w.y1, w.y2); len += Math.hypot(w.x2 - w.x1, w.y2 - w.y1) }
   return { walls, bbox: { x0, z0, x1, z1 }, len };
 }
@@ -194,7 +263,7 @@ function assemble(ps, opens, tags, raw = {}, swings = null) {
 // join the walls: bring each wall end that stops short of (or runs past) a crossing wall onto that wall's centre line,
 // reaching up to 1.5 m, and where two walls both stop short of a corner, carry both on to meet. A gap carried over
 // that has a door or window mark beside it stays open as that door or window.
-function heal(ws, tagAt = () => null) {
+function heal(ws, tagAt = () => null, stops = () => false) {
   const REACH = 1.5, used = [];
   for (const w of ws) { const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1; for (const o of w.openings) used.push({ x: w.x1 + (w.x2 - w.x1) * o.off / L, z: w.y1 + (w.y2 - w.y1) * o.off / L }) }
   const freeTag = (P, r) => { const tg = tagAt(P, r); return tg && !used.some(u => Math.hypot(u.x - tg.x, u.z - tg.z) < 1.3) ? tg : null };
@@ -210,7 +279,7 @@ function heal(ws, tagAt = () => null) {
     let best = null;
     for (const o of ws) { if (o === w) continue; const vx = o.x2 - o.x1, vy = o.y2 - o.y1, M = Math.hypot(vx, vy); if (M < 1e-6) continue; const wx = vx / M, wy = vy / M; const den = I.ux * wy - I.uy * wx; if (Math.abs(den) < 0.34) continue;
       const sA = ((o.x1 - I.ox) * wy - (o.y1 - I.oy) * wx) / den, tt = ((o.x1 - I.ox) * I.uy - (o.y1 - I.oy) * I.ux) / den; // along w from its other end, along o
-      const ext = sA - I.L, back = Math.max(w.t, o.t) / 2 + 0.25; if (ext < -back || ext > REACH) continue;
+      const ext = sA - I.L, back = Math.max(w.t, o.t) / 2 + 0.25; if (ext < -back || ext > REACH) continue; if (ext > 0.6 && !freeTag({ x: I.ex + I.ux * ext / 2, z: I.ey + I.uy * ext / 2 }, 1.0) && stops(I.ex, I.ey, I.ux, I.uy, w.t, ext - o.t / 2)) continue;
       let oe = 0, oext = 0; if (tt < -o.t) { oe = 1; oext = -tt } else if (tt > M + o.t) { oe = 2; oext = tt - M } if (oext > REACH) continue;
       const cost = Math.abs(ext) + oext * 1.5; if (!best || cost < best.cost) best = { cost, x: I.ox + I.ux * sA, y: I.oy + I.uy * sA, o, oe } }
     if (!best || best.cost < 1e-4) continue;
@@ -316,23 +385,24 @@ export function toProject(chosen, opts = {}) {
   rowZ = isFinite(maxZ) ? maxZ + 8 : 0;
   for (const { s, b } of [...placed, ...loose]) {
     const T = b.place ? xf(b.place) : ((x, z) => ({ x: x - b.bbox.x0 + rowX, z: z - b.bbox.z0 + rowZ }));
+    for (const c of b.cols || []) { const Q = T(c.x, c.z); (out.columns ||= []).push({ x: r3(Q.x), y: r3(Q.z), s: c.s, floor: b.floor || 0 }) }
     if (!b.place) rowX += (b.bbox.x1 - b.bbox.x0) + 6;
     for (const w of b.walls) {
       const A = T(w.x1, w.y1), B = T(w.x2, w.y2), id = 'W' + Math.random().toString(36).slice(2, 9);
-      out.walls.push({ id, x1: r3(A.x), y1: r3(A.z), x2: r3(B.x), y2: r3(B.z), t: r3(w.t), ...(w.foot != null ? { foot: w.foot } : {}) });
+      out.walls.push({ id, x1: r3(A.x), y1: r3(A.z), x2: r3(B.x), y2: r3(B.z), t: r3(w.t), ...(b.floor ? { floor: b.floor } : {}), ...(w.foot != null ? { foot: w.foot } : {}) });
       const L = Math.hypot(B.x - A.x, B.z - A.z);
       for (const o of w.openings.flatMap(o => splitPair(o, opts.fused?.sizes))) { const S = opts.fused?.sizes?.[o.tag], sw = S && S.w > 0.4 && Math.abs(S.w - o.w) < 0.4 ? S.w : o.w, width = Math.min(sw, L - 0.1), off = Math.max(width / 2 + 0.05, Math.min(L - width / 2 - 0.05, o.off)); if (width < 0.4) continue;
         const mk = { ...(o.tag ? { mark: o.tag } : {}), ...(o.kind === 'door' && o.sw ? { hs: o.hs, sw: o.sw } : {}) }; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: S?.h || 1.2, sill: S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk, ...(S?.louv ? { louv: true } : {}) }) }
     }
-    const own = b.labels.find(l => l.s === b.name), C = own ? T(own.x, own.z) : T((b.bbox.x0 + b.bbox.x1) / 2, (b.bbox.z0 + b.bbox.z1) / 2); out.labels.push({ s: b.name, x: r3(C.x), y: r3(C.z), h: 0.6 });
-    for (const l of b.labels) { if (l.s === b.name || l.rot || !/^[A-Z][A-Z .&'\/-]{2,}[A-Z0-9.]?( ?\d{1,2})?$/.test(l.s) || /^(RAMP|BLOCK|UP|DOWN|FRZ|GFI|TYP|WHITE|BOARD|PIN|WALL|COUNTER|SKIRTING|FLOOR|TILE|TILED|COLOR|COLOUR)\b/.test(l.s) || /\b(TO|WITH|AS|BE|OR|BY|TILE|THE)\b/.test(l.s)) continue; if (l.x < b.bbox.x0 || l.x > b.bbox.x1 || l.z < b.bbox.z0 || l.z > b.bbox.z1) continue; const Q = T(l.x, l.z); out.labels.push({ s: l.s, x: r3(Q.x), y: r3(Q.z), h: r3(Math.max(0.22, Math.min(0.42, l.h))), room: true }) }
+    const own = b.labels.find(l => l.s === b.name), C = own ? T(own.x, own.z) : T((b.bbox.x0 + b.bbox.x1) / 2, (b.bbox.z0 + b.bbox.z1) / 2); out.labels.push({ s: b.name, x: r3(C.x), y: r3(C.z), h: 0.6, ...(b.floor ? { floor: b.floor } : {}) });
+    for (const l of b.labels) { if (l.s === b.name || l.rot || !/^[A-Z][A-Z .&'\/-]{2,}[A-Z0-9.]?( ?\d{1,2})?$/.test(l.s) || /^(RAMP|BLOCK|UP|DOWN|FRZ|GFI|TYP|WHITE|BOARD|PIN|WALL|COUNTER|SKIRTING|FLOOR|TILE|TILED|COLOR|COLOUR)\b/.test(l.s) || /\b(TO|WITH|AS|BE|OR|BY|TILE|THE)\b/.test(l.s)) continue; if (l.x < b.bbox.x0 || l.x > b.bbox.x1 || l.z < b.bbox.z0 || l.z > b.bbox.z1) continue; const Q = T(l.x, l.z); out.labels.push({ s: l.s, x: r3(Q.x), y: r3(Q.z), h: r3(Math.max(0.22, Math.min(0.42, l.h))), room: true, ...(b.floor ? { floor: b.floor } : {}) }) }
     // where the corner of this drawing's piece of sheet lands, so the drawing can lie faintly under the walls
     const o = b.origin || { x: 0, y: 0 }, P = T((b.sheetBox.x0 - o.x) * b.mpu, (b.sheetBox.y0 - o.y) * b.mpu), rot = b.place ? b.place.rot : 0;
-    out.under.push({ sheet: s.n, box: b.sheetBox, mpu: b.mpu, x: r3(P.x), y: r3(P.z), rot, w: (b.sheetBox.x1 - b.sheetBox.x0) * b.mpu, h: (b.sheetBox.y1 - b.sheetBox.y0) * b.mpu });
+    out.under.push({ sheet: s.n, box: b.sheetBox, mpu: b.mpu, x: r3(P.x), y: r3(P.z), rot, floor: b.floor || 0, w: (b.sheetBox.x1 - b.sheetBox.x0) * b.mpu, h: (b.sheetBox.y1 - b.sheetBox.y0) * b.mpu });
   }
   const fu = opts.fused;
   if (fu) { const inB = (b, x, z) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), q = T(b.bbox.x1, b.bbox.z1); return x > Math.min(p.x, q.x) - 0.8 && x < Math.max(p.x, q.x) + 0.8 && z > Math.min(p.z, q.z) - 0.8 && z < Math.max(p.z, q.z) + 0.8 };
-    out.columns = fu.columns.filter(c => chosen.some(({ b }) => inB(b, c.x, c.z))).map(c => ({ x: r3(c.x), y: r3(c.z), s: c.s }));
+    const drawn = out.columns || []; out.columns = fu.columns.filter(c => chosen.some(({ b }) => inB(b, c.x, c.z))).map(c => ({ x: r3(c.x), y: r3(c.z), s: c.s })); for (const c of drawn) if (!out.columns.some(o => (o.floor || 0) === c.floor && Math.hypot(o.x - c.x, o.y - c.y) < 0.6)) out.columns.push(c);
     const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails;
     out.beams = whole ? fu.beams || [] : []; out.gbeams = (fu.gbeams || []).filter(g => chosen.some(({ b }) => inB(b, (g.p[0] + g.q[0]) / 2, (g.p[1] + g.q[1]) / 2)));
     // outside ramps run from the ground up to the corridor, or to room level at an entrance; the entrance handrail stops either side

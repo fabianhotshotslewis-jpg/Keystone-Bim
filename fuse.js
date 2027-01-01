@@ -23,11 +23,11 @@ export function hv(data, X, Z, keep = g => !isNote(g.c)) {
 const lower = (ls, v) => { let a = 0, b = ls.length; while (a < b) { const m = (a + b) >> 1; if (ls[m].v < v) a = m + 1; else b = m } return a };
 const cover = (ls, v, a, b, tol) => { const iv = []; for (let i = lower(ls, v - tol); i < ls.length && ls[i].v <= v + tol; i++) { const p = Math.max(a, ls[i].a), q = Math.min(b, ls[i].b); if (q > p) iv.push([p, q]) } iv.sort((p, q) => p[0] - q[0]); let s = 0, e = a; for (const [p, q] of iv) if (q > e) { s += q - Math.max(p, e); e = q } return s };
 // straight walls as H/V runs
-const runs = (walls, T = (x, y) => ({ x, z: y })) => { const H = [], V = []; walls.forEach((w, i) => { const A = T(w.x1, w.y1), B = T(w.x2, w.y2); if (Math.abs(A.z - B.z) < 0.05) H.push({ v: (A.z + B.z) / 2, a: Math.min(A.x, B.x), b: Math.max(A.x, B.x), t: w.t, i }); else if (Math.abs(A.x - B.x) < 0.05) V.push({ v: (A.x + B.x) / 2, a: Math.min(A.z, B.z), b: Math.max(A.z, B.z), t: w.t, i }) }); H.sort((p, q) => p.v - q.v); V.sort((p, q) => p.v - q.v); return { H, V } };
+export const runs = (walls, T = (x, y) => ({ x, z: y })) => { const H = [], V = []; walls.forEach((w, i) => { const A = T(w.x1, w.y1), B = T(w.x2, w.y2); if (Math.abs(A.z - B.z) < 0.05) H.push({ v: (A.z + B.z) / 2, a: Math.min(A.x, B.x), b: Math.max(A.x, B.x), t: w.t, i }); else if (Math.abs(A.x - B.x) < 0.05) V.push({ v: (A.x + B.x) / 2, a: Math.min(A.z, B.z), b: Math.max(A.z, B.z), t: w.t, i }) }); H.sort((p, q) => p.v - q.v); V.sort((p, q) => p.v - q.v); return { H, V } };
 
 // line drawing A up with B: find the shift (and small size correction) where most wall length falls on B's lines.
 // faces: B holds the two faces of each wall rather than its centre line. range: how far to look.
-function register(A, B, { faces = false, range = Infinity, ks = [1], pref = [1], tol = 0.035 } = {}) {
+export function register(A, B, { faces = false, range = Infinity, ks = [1], pref = [1], tol = 0.035 } = {}) {
   let best = null;
   for (const k of ks) {
     const votes = (as, bs) => { const h = new Map(); for (const a of as) { const L = a.b - a.a; if (L < 1) continue; for (const f of faces ? [-a.t / 2, a.t / 2] : [0]) { const v = a.v * k + f, seen = new Set();
@@ -119,7 +119,7 @@ function cutMarks(s, data) { const out = [];
     if (b - a < 40) continue; out.push({ num: n.s, ref: k.s, vert, at: vert ? cx : cy, mark: vert ? cy : cx, a, b, look }) } return out }
 
 export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
-  const site = R.plans.find(s => s.site), rep = [], X = { columns: [], sizes: {}, found: {}, report: rep, foyers: [], extra: [] }; R.fused = X;
+  const site = R.plans.find(s => s.site) || R.plans.find(s => s.self), rep = [], X = { columns: [], sizes: {}, found: {}, report: rep, foyers: [], extra: [] }; R.fused = X;
   const say = (t, sheets) => rep.push({ t, sheets });
   X.sizes = readSizes(R.sheets); const ns = Object.keys(X.sizes).length; if (ns) say('Door and window sizes read for ' + Object.keys(X.sizes).sort().join(', '), [...new Set(Object.values(X.sizes).map(v => v.from))]);
   // ---- levels and details from sections and elevations
@@ -128,16 +128,17 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
   for (const s of R.sheets) { if (!s.items.some(i => /CORRIDOR|WALKWAY/i.test(i.s))) continue; for (const c of s.items.filter(i => /^C\.?\s?L\.?$/.test(i.s))) { const g = s.items.filter(i => /^G\.?\s?L\.?$/.test(i.s) && i.y > c.y).sort((a, b) => Math.abs(a.x - c.x) + a.y - Math.abs(b.x - c.x) - b.y)[0]; if (!g) continue;
       const d = s.items.filter(i => /^\d{2,4}$/.test(i.s) && i.rot && i.y > c.y - 5 && i.y - i.w < g.y + 5 && Math.abs(i.x - g.x) < 120).map(i => +i.s).filter(v => v >= 50 && v <= 1500)[0]; if (d && X.corridor == null) { X.corridor = d / 1000; say('Corridor level ' + d + ' mm above ground', [s.n]) } } }
   let up = null; const upS = []; for (const s of R.sheets) for (const i of s.items) { const m = /(\d{3})\s*MM\s+(?:HIGH\s+)?(?:UPSTAND|PARAPET)/i.exec(i.s); if (m) { up = +m[1] / 1000; if (!upS.includes(s.n)) upS.push(s.n) } }
+  { const h = []; for (const s of R.sheets) for (const i of s.items) { const m = /(\d{2,3})\s*MM\b.*\b(?:HARD\s?CORE|THICK LAYER|THK\.? LAYER|GRANULAR|MARL)/i.exec(i.s); if (m && +m[1] >= 75 && +m[1] <= 600) for (let k = s.role === 'foundation' ? 3 : 1; k--;) h.push(+m[1]) } const v = mode(h); if (v) { X.found.hard = v / 1000; say(v + ' mm of hardcore under the floors', []) } }
   const rails = R.sheets.filter(s => /elevation|section/.test(s.role) && s.items.some(i => /HAND\s?RAIL/i.test(i.s))).map(s => s.n); X.rails = rails.length > 0;
   let cs = null; for (const s of R.sheets) for (const i of s.items) { const m = /(\d{3})\s*mm\s*(?:x|by)\s*(\d{3})\s*(?:mm)?\s*COL/i.exec(i.s) || /R\.?C\.?\s*(\d{3})\s*mm.*COL/i.exec(i.s); if (m) cs = +m[1] / 1000 }
   if (!site?._data) return;
   // ---- exact position and size of each block, from the overall plan
   progress('Lining up each block with the overall plan', 0.93);
   const sx = x => (x - site.origin.x) * site.mpu, sz = y => (y - site.origin.y) * site.mpu, SL = hv(site._data, sx, sz);
-  const blocks = R.plans.filter(s => s !== site).flatMap(s => (s.buildings || []).map(b => ({ s, b }))).filter(q => q.b.place);
+  const blocks = R.plans.filter(s => s !== site || s.self).flatMap(s => (s.buildings || []).map(b => ({ s, b }))).filter(q => q.b.place && !(q.b.floor > 0));
   const rot = (b) => { const c = Math.round(Math.cos(b.place.rot * Math.PI / 180)), s = Math.round(Math.sin(b.place.rot * Math.PI / 180)); return (x, y) => ({ x: x * c - y * s, z: x * s + y * c }) };
   const T = b => { const r = rot(b); return (x, y) => { const q = r(x, y); return { x: q.x + b.place.dx, z: q.z + b.place.dz } } };
-  for (const { b } of blocks) {
+  if (!site.self) for (const { b } of blocks) {
     const g = rot(b), A = runs(b.walls, g), B = { H: SL.H.map(l => ({ ...l, v: l.v - b.place.dz, a: l.a - b.place.dx, b: l.b - b.place.dx })), V: SL.V.map(l => ({ ...l, v: l.v - b.place.dx, a: l.a - b.place.dz, b: l.b - b.place.dz })) };
     const f = register(A, B, { faces: true, range: 3, ks: KS }); if (!f || f.share < 0.25) continue;
     const k = f.k; for (const w of b.walls) { w.x1 *= k; w.y1 *= k; w.x2 *= k; w.y2 *= k; for (const o of w.openings) { o.off *= k; o.w *= k } } for (const l of b.labels) { l.x *= k; l.z *= k }
@@ -146,7 +147,7 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
   if (blocks.some(q => q.b.place.share)) say('Each block lined up wall-for-wall with the overall plan', [site.n]);
   const gap = (b, m) => { const s = b.sheetBox, [x, y] = m.vert ? [m.at, m.mark] : [m.mark, m.at]; return Math.hypot(Math.max(0, s.x0 - x, x - s.x1), Math.max(0, s.y0 - y, y - s.y1)) };
   const cuts = [], addCut = (m, FX, FZ, from) => { const v = m.vert ? FX(m.at) : FZ(m.at), f = m.vert ? FZ : FX, c = { ...m, v, a: Math.min(f(m.a), f(m.b)), b: Math.max(f(m.a), f(m.b)), mark: f(m.mark), from }; if (!cuts.some(o => o.num === c.num && o.ref === c.ref)) cuts.push(c) };
-  for (const s of R.plans) if (s._data && s !== site) for (const m of cutMarks(s, s._data)) { const bs = (s.buildings || []).filter(b => b.place && !b.place.rot).sort((p, q) => gap(p, m) - gap(q, m)); if (bs[0]) addCut(m, x => (x - bs[0].origin.x) * bs[0].mpu + bs[0].place.dx, y => (y - bs[0].origin.y) * bs[0].mpu + bs[0].place.dz, s.n) }
+  for (const s of R.plans) if (s._data && (s !== site || s.self)) for (const m of cutMarks(s, s._data)) { const bs = (s.buildings || []).filter(b => b.place && !b.place.rot).sort((p, q) => gap(p, m) - gap(q, m)); if (bs[0]) addCut(m, x => (x - bs[0].origin.x) * bs[0].mpu + bs[0].place.dx, y => (y - bs[0].origin.y) * bs[0].mpu + bs[0].place.dz, s.n) }
   // ---- foundation plans: footings, columns, and a second look at the walls
   const fs = R.sheets.filter(s => s.role === 'foundation'), fwid = [], pwid = []; let fN = 0;
   for (const s of fs) { progress('Tracing foundations on sheet ' + s.n, 0.94); let a; try { a = await analyse(await pdf.getPage(s.n), s, OPS) } catch (e) { continue } if (!a.mpu) continue;
