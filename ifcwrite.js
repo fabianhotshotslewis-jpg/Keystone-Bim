@@ -124,7 +124,8 @@ export function writeIFC(P) {
         inside.push(put(`IFCSLAB(${guid()},${oh},${str('Roof slab')},$,$,${rpl},${shape(slabFor(P, lv.id, true).map(r => box(r.x1 - r.x0, r.z1 - r.z0, t, (r.x0 + r.x1) / 2, -(r.z0 + r.z1) / 2, 0)))},$,.ROOF.)`));
       }
     }
-    if (li === 0) { const F = foundations(P); if (F.s.on !== false) {
+    if (li === 0) { const F = foundations(P); if (F.s.on !== false) { const sT = P.settings?.slabT || 0.15;
+      for (const t of F.strips.filter(t => t.sub && !t.bare)) inside.push(put(`IFCWALL(${guid()},${oh},${str('Wall under the floor')},$,$,${place(stPl, t.ax, -t.ay, 0, t.ux, -t.uy)},${shape([box(t.len, t.w.t, lv.elev - sT - t.top, t.len / 2, 0, t.top - lv.elev)])},$,.SOLIDWALL.)`)); for (const p of F.pads.filter(p => p.c.stub)) inside.push(put(`IFCCOLUMN(${guid()},${oh},${str('Short column under the floor')},$,$,${place(stPl, p.c.x, -p.c.y, 0)},${shape([box(p.c.s, p.c.s, lv.elev - sT - p.top, 0, 0, p.top - lv.elev)])},$,.COLUMN.)`));
       for (const t of F.strips) { const pl = place(stPl, t.ax, -t.ay, 0, t.ux, -t.uy); const ft = put(`IFCFOOTING(${guid()},${oh},${str(t.mark + ' strip footing ' + Math.round(t.fw * 1000) + ' x ' + Math.round(t.fd * 1000))},$,$,${pl},${shape([box(t.len, t.fw, t.fd, t.len / 2, 0, t.bot - lv.elev)])},${str(t.mark)},.STRIP_FOOTING.)`); inside.push(ft) }
       for (const p of F.pads) { const pl = place(stPl, p.c.x, -p.c.y, 0); inside.push(put(`IFCFOOTING(${guid()},${oh},${str(p.mark + ' pad footing ' + Math.round(p.pw * 1000) + ' x ' + Math.round(p.pw * 1000) + ' x ' + Math.round(p.pd * 1000))},$,$,${pl},${shape([box(p.pw, p.pw, p.pd, 0, 0, p.bot - lv.elev)])},${str(p.mark)},.PAD_FOOTING.)`)) }
     } }
