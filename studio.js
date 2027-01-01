@@ -315,9 +315,9 @@ function drawPlan() {
   const r = PLOT ? { width: PLOT.w, height: PLOT.h } : cv.getBoundingClientRect(), w = r.width, h = r.height; if (!w) return;
   cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fillRect(0, 0, w, h);
   if (!PLOT) {
-  const step = cam.s > 60 ? 0.5 : cam.s > 15 ? 1 : cam.s > 4 ? 5 : 10, tl = S2W(0, 0), br = S2W(w, h); cx.lineWidth = 1;
-  for (let gx = Math.floor(tl.x / step) * step; gx <= br.x; gx += step) { const [sx] = W2S(gx, 0); cx.strokeStyle = Math.abs(gx % 5) < 1e-6 ? '#24324a' : '#162236'; cx.beginPath(); cx.moveTo(sx, 0); cx.lineTo(sx, h); cx.stroke() }
-  for (let gy = Math.floor(tl.y / step) * step; gy <= br.y; gy += step) { const [, sy] = W2S(0, gy); cx.strokeStyle = Math.abs(gy % 5) < 1e-6 ? '#24324a' : '#162236'; cx.beginPath(); cx.moveTo(0, sy); cx.lineTo(w, sy); cx.stroke() }
+  let step = cam.s > 60 ? 0.5 : cam.s > 15 ? 1 : cam.s > 4 ? 5 : 10; while (step * cam.s > 260) step /= step * cam.s > 2600 ? 10 : 5; while (step * cam.s < 14) step *= 10; const big = step * (step < 0.5 || step > 10 ? 5 : 5 / step), tl = S2W(0, 0), br = S2W(w, h), major = v => Math.abs(v / big - Math.round(v / big)) < 1e-4; cx.lineWidth = 1;
+  for (let gx = Math.floor(tl.x / step) * step; gx <= br.x; gx += step) { const [sx] = W2S(gx, 0); cx.strokeStyle = major(gx) ? '#24324a' : '#162236'; cx.beginPath(); cx.moveTo(sx, 0); cx.lineTo(sx, h); cx.stroke() }
+  for (let gy = Math.floor(tl.y / step) * step; gy <= br.y; gy += step) { const [, sy] = W2S(0, gy); cx.strokeStyle = major(gy) ? '#24324a' : '#162236'; cx.beginPath(); cx.moveTo(0, sy); cx.lineTo(w, sy); cx.stroke() }
   const [ox, oy] = W2S(0, 0); cx.strokeStyle = '#3b4d6b'; cx.beginPath(); cx.moveTo(ox - 10, oy); cx.lineTo(ox + 10, oy); cx.moveTo(ox, oy - 10); cx.lineTo(ox, oy + 10); cx.stroke();
   }
   if (!F.found) drawPave();
@@ -478,11 +478,13 @@ function snap(raw, anchor) {
   }
   let p = { x: raw.x, y: raw.y, kind: 'grid' };
   if (anchor && !F.ortho && F.polar) { const dx = p.x - anchor.x, dy = p.y - anchor.y, L = D(dx, dy), a = Math.atan2(dy, dx), an = Math.round(a / (Math.PI / 12)) * (Math.PI / 12);
-    if (L > 0 && Math.abs(a - an) < 0.06) { let l = L * Math.cos(a - an); if (F.snap) l = Math.round(l / 0.05) * 0.05; return { x: anchor.x + Math.cos(an) * l, y: anchor.y + Math.sin(an) * l, kind: 'polar' } } }
+    if (L > 0 && Math.abs(a - an) < 0.06) { let l = L * Math.cos(a - an); if (F.snap) { const g = gridG(); l = Math.round(l / g) * g } return { x: anchor.x + Math.cos(an) * l, y: anchor.y + Math.sin(an) * l, kind: 'polar' } } }
   if (F.ortho && anchor) { if (Math.abs(p.x - anchor.x) > Math.abs(p.y - anchor.y)) p.y = anchor.y; else p.x = anchor.x }
-  if (F.snap) { const g = 0.05; if (!(F.ortho && anchor) || p.y !== anchor.y) p.y = Math.round(p.y / g) * g; if (!(F.ortho && anchor) || p.x !== anchor.x) p.x = Math.round(p.x / g) * g }
+  if (F.snap) { const g = gridG(); if (!(F.ortho && anchor) || p.y !== anchor.y) p.y = Math.round(p.y / g) * g; if (!(F.ortho && anchor) || p.x !== anchor.x) p.x = Math.round(p.x / g) * g }
   return p;
 }
+// the closer in you are, the finer the points snap: 50 mm, then 10, then 1
+function gridG() { return cam.s > 3000 ? 0.001 : cam.s > 400 ? 0.01 : 0.05 }
 function nearestWall(p, maxD) { let best = null, bd = maxD;
   for (const w of P.walls.filter(w => w.lv === cur)) { const L = wallLen(w); if (L < 0.01) continue; const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, t = (p.x - w.x1) * ux + (p.y - w.y1) * uy;
     if (t < 0 || t > L) continue; const d = Math.abs(-(p.x - w.x1) * uy + (p.y - w.y1) * ux); if (d < bd) { bd = d; best = { w, t, L } } }
@@ -719,7 +721,7 @@ cv.addEventListener('pointermove', e => {
   const r = cv.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
   cursor = S2W(sx, sy); $('#hXY').textContent = nf(cursor.x) + ', ' + nf(-cursor.y);
   if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, [e.clientX, e.clientY]);
-  if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()], k = D(a[0] - b[0], a[1] - b[1]) / pinch.d, ns = Math.max(0.02, Math.min(400, pinch.s * k)), mx = pinch.m[0] - r.left, my = pinch.m[1] - r.top;
+  if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()], k = D(a[0] - b[0], a[1] - b[1]) / pinch.d, ns = Math.max(ZMIN, Math.min(ZMAX, pinch.s * k)), mx = pinch.m[0] - r.left, my = pinch.m[1] - r.top;
     cam.ox = mx - (mx - pinch.ox) * ns / pinch.s; cam.oy = my - (my - pinch.oy) * ns / pinch.s; cam.s = ns; moved = true; return drawPlan() }
   if (downAt && ptrs.size === 1) { const dd = D(e.clientX - downAt[0], e.clientY - downAt[1]);
     if (grip) { if (dd > 3) moved = true; if (moved) { const p = snap(cursor, grip.anchor); snapPt = p; grip.set(p); drawPlan() } return }
@@ -740,7 +742,7 @@ const up = e => { if (!ptrs.has(e.pointerId)) return; ptrs.delete(e.pointerId); 
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); pinch = null; downAt = null; grip = null; box = null });
 cv.addEventListener('dblclick', () => { if (['wall', 'line', 'pline'].includes(tool)) command('') });
 cv.addEventListener('contextmenu', e => e.preventDefault());
-cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, ns = Math.max(0.02, Math.min(400, cam.s * Math.exp(-e.deltaY * 0.0015)));
+cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, ns = Math.max(ZMIN, Math.min(ZMAX, cam.s * Math.exp(-e.deltaY * 0.0015)));
   cam.ox = mx - (mx - cam.ox) * ns / cam.s; cam.oy = my - (my - cam.oy) * ns / cam.s; cam.s = ns; drawPlan() }, { passive: false });
 
 /* ---------------- command line & keys ---------------- */
@@ -1013,10 +1015,10 @@ const c3 = $('#v3'); let R = null;
 try { R = new THREE.WebGLRenderer({ canvas: c3, antialias: true }); R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap; R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.05 } catch (e) { R = null; $('#p3').insertAdjacentHTML('beforeend', '<p class="note" style="position:absolute;inset:auto 12px 12px 12px;background:#0a0f1a;padding:10px;border-radius:8px">3D could not start on this device (WebGL is off). The plan, quantities, saving and IFC export still work.</p>') }
 const scene = new THREE.Scene(); scene.background = new THREE.Color('#cfe0f1');
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 2000); camera.position.set(18, 14, 22);
-const ctl = R ? new OrbitControls(camera, c3) : null; if (ctl) { ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.495; ctl.zoomToCursor = true; ctl.minDistance = 0.5; ctl.zoomSpeed = 1.4 }
+const ctl = R ? new OrbitControls(camera, c3) : null; if (ctl) { ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * 0.495; ctl.zoomToCursor = true; ctl.minDistance = 0; ctl.maxDistance = Infinity; ctl.zoomSpeed = 1.4 }
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f7a, 1.1));
 const roomLight = new THREE.AmbientLight(0xfff8ee, 0); scene.add(roomLight); // rooms are lit while walking inside
-const sun = new THREE.DirectionalLight(0xfff4e0, 2.2); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; scene.add(sun); scene.add(sun.target);
+const sun = new THREE.DirectionalLight(0xfff4e0, 2.2); sun.castShadow = true; sun.shadow.mapSize.set(R && R.capabilities.maxTextureSize >= 8192 && !matchMedia('(pointer:coarse)').matches ? 4096 : 2048, 2048); sun.shadow.mapSize.height = sun.shadow.mapSize.width; sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.05; scene.add(sun); scene.add(sun.target);
 const ground = new THREE.Mesh(new THREE.CircleGeometry(400, 64), new THREE.MeshStandardMaterial({ color: '#9fae8a', roughness: 1 })); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.16; ground.receiveShadow = true; scene.add(ground);
 const grp = new THREE.Group(); scene.add(grp);
 const M = { render: new THREE.MeshStandardMaterial({ color: '#efe8da', roughness: 0.92 }), part: new THREE.MeshStandardMaterial({ color: '#f6f2ea', roughness: 0.92 }), rc: new THREE.MeshStandardMaterial({ color: '#c7c9c8', roughness: 0.85 }),
@@ -1062,8 +1064,9 @@ function build3D() {
     }
     for (const cl of P.columns.filter(c => c.lv === lv.id)) add(new THREE.BoxGeometry(cl.s, lv.height, cl.s), isSel('col', cl.id) ? M.sel : paintM(M.col, 'col', cl.pc), cl.x, base + lv.height / 2, cl.y, 0, { k: 'col', id: cl.id });
     const t = P.settings.slabT || 0.15, rects = slabFor(P, lv.id);
-    if (!(F.found && i === 0)) for (const r of rects) add(new THREE.BoxGeometry(r.x1 - r.x0, t, r.z1 - r.z0), paintM(M.slab, 'floor'), (r.x0 + r.x1) / 2, base - t / 2, (r.z0 + r.z1) / 2, 0, { k: 'slab' });
-    if (top && v3s.roof && !F.found && P.settings.roofSlab !== false && !(v3s.cut && !walk && i === ci && i < lvs.length - 1)) for (const r of rects) add(tint(new THREE.BoxGeometry(r.x1 - r.x0 + 0.3, t, r.z1 - r.z0 + 0.3), (x, y) => y < -0.5 ? ceil : inkOf('roof') || '#a7adb3'), M_V, (r.x0 + r.x1) / 2, base + lv.height + t / 2, (r.z0 + r.z1) / 2, 0, { k: 'roof' });
+    const flat = (pts, holes, d) => { const sh = new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], -p[1]))); for (const h of holes) sh.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], -p[1])))); const g = new THREE.ExtrudeGeometry(sh, { depth: d, bevelEnabled: false }); g.rotateX(-Math.PI / 2); return g };
+    if (!(F.found && i === 0)) { const m = paintM(M.slab, 'floor'); if (rects.polys) for (const q of rects.polys) add(flat(q.pts, q.holes, t), m, 0, base - t, 0, 0, { k: 'slab' }); else for (const r of rects) add(new THREE.BoxGeometry(r.x1 - r.x0, t, r.z1 - r.z0), m, (r.x0 + r.x1) / 2, base - t / 2, (r.z0 + r.z1) / 2, 0, { k: 'slab' }) }
+    if (top && v3s.roof && !F.found && P.settings.roofSlab !== false && !(v3s.cut && !walk && i === ci && i < lvs.length - 1)) { const col = (x, y) => y < -0.5 ? ceil : inkOf('roof') || '#a7adb3'; if (rects.polys) for (const q of rects.polys) add(tint(flat(ringIn(q.pts, -0.15), q.holes, t), col), M_V, 0, base + lv.height, 0, 0, { k: 'roof' }); else for (const r of rects) add(tint(new THREE.BoxGeometry(r.x1 - r.x0 + 0.3, t, r.z1 - r.z0 + 0.3), col), M_V, (r.x0 + r.x1) / 2, base + lv.height + t / 2, (r.z0 + r.z1) / 2, 0, { k: 'roof' }) }
   });
   paveMeshes(add);
   // where the ground is below the floor, show the blockwork base under the ground floor walls
@@ -1078,23 +1081,37 @@ function build3D() {
   }
   const bb = new THREE.Box3().setFromObject(grp);
   if (!bb.isEmpty()) { const c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3()).length() || 10;
-    sun.position.set(c.x + sz * 0.6, c.y + sz * 1.1, c.z + sz * 0.45); sun.target.position.copy(c); const sc = sun.shadow.camera; sc.left = sc.bottom = -sz; sc.right = sc.top = sz; sc.near = 0.1; sc.far = sz * 4; sc.updateProjectionMatrix();
+    sunBox = { c, sz }; aimSun();
     if (!fitted) { fit3D(); fitted = true } }
 }
+// sharp shadows need a small area: cover the building, or only what is near when close up or walking
+let sunBox = null, sunKey = ''; const SUN = new THREE.Vector3(0.6, 1.1, 0.45);
+function aimSun(force = true) { if (!sunBox) return; const { c, sz } = sunBox, o = walk ? camera.position : ctl ? ctl.target : c, d = walk ? 18 : ctl ? camera.position.distanceTo(ctl.target) * 1.1 : sz, r = Math.min(sz * 0.52, Math.max(8, 2 ** Math.ceil(Math.log2(d)))), g = r / 4, whole = r >= sz * 0.5, p = whole ? c : new THREE.Vector3(Math.round(o.x / g) * g, c.y, Math.round(o.z / g) * g), key = [r, p.x, p.y, p.z].map(v => v.toFixed(2)).join(); if (!force && key === sunKey) return; sunKey = key;
+  sun.position.copy(p).addScaledVector(SUN, sz); sun.target.position.copy(p); sun.target.updateMatrixWorld(); const sc = sun.shadow.camera; sc.left = sc.bottom = -r; sc.right = sc.top = r; sc.near = 0.1; sc.far = sz * 3; sc.updateProjectionMatrix(); sun.shadow.normalBias = Math.min(0.05, 0.012 + r / 1500); if (R) R.shadowMap.needsUpdate = true }
+// no limit on zoom: coming close carries the turning point forward, so you can go on through a wall; the view depth follows
+function freeZoom() { if (!ctl || walk) return; const v = ctl.target.clone().sub(camera.position), d = v.length() || 1e-6; if (d < 0.19) ctl.target.copy(camera.position).addScaledVector(v.multiplyScalar(1 / d), 0.19 + 0.4); if (ground.visible && camera.position.y < ground.position.y + 0.03) { const up = ground.position.y + 0.04 - camera.position.y; camera.position.y += up; ctl.target.y += up }
+  const sz = sunBox?.sz || 50, far = sunBox ? camera.position.distanceTo(sunBox.c) : d, out = Math.max(0, far - sz * 0.5), n = Math.max(0.03, Math.min(out * 0.5 + 0.03, d * 0.05 + out * 0.5)), f = Math.max(900, far + sz * 3 + 900); if (Math.abs(n / camera.near - 1) > 0.15 || Math.abs(f / camera.far - 1) > 0.15) { camera.near = n; camera.far = f; camera.updateProjectionMatrix() } aimSun(false) }
 function fit3D() { const bb = new THREE.Box3().setFromObject(grp); if (bb.isEmpty()) return; const c = bb.getCenter(new THREE.Vector3()), s = bb.getSize(new THREE.Vector3()).length() || 10;
   const asp = Math.max(0.3, camera.aspect || 1), d = (s * 0.62) / Math.tan(camera.fov * Math.PI / 360) / Math.min(1, asp), v = new THREE.Vector3(0.62, 0.5, 0.6).normalize();
   ctl.target.copy(c); camera.position.copy(c).addScaledVector(v, d); camera.near = s / 200; camera.far = s * 60; camera.updateProjectionMatrix() }
 function size3() { if (!R) return; const r = c3.parentElement.getBoundingClientRect(); if (!r.width || !r.height) return; R.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); if (!size3.done) { size3.done = true; fit3D() } draw3(4) }
 new ResizeObserver(size3).observe($('#p3'));
 // zoom buttons, and double-click a spot to turn around it and zoom towards it
-const zoom3 = k => { if (!ctl) return; const v = camera.position.clone().sub(ctl.target); camera.position.copy(ctl.target).addScaledVector(v, Math.max(0.5 / (v.length() || 1), k)) };
+const zRay = new THREE.Raycaster();
+function zoomAt(f, nx = 0, ny = 0) { // f < 1 closes in on whatever is under the cursor, f > 1 backs away; the view never turns
+  if (!ctl || walk) return; camera.updateMatrixWorld(); zRay.setFromCamera({ x: nx, y: ny }, camera); const ray = zRay.ray.direction.clone(), look = camera.getWorldDirection(new THREE.Vector3()), d = camera.position.distanceTo(ctl.target) || 1, hits = zRay.intersectObjects([grp, ...(ground.visible ? [ground] : [])], true), hit = hits.find(h => h.object.visible), low = ground.visible ? ground.position.y + 0.04 : -Infinity; let step, dep;
+  if (f < 1) { const h = hit ? hit.distance : d, soil = hit?.object === ground; step = h * (1 - f); if (hit && !soil && h < 0.25) step = h + 0.3; /* right up against a wall: go through it */ dep = Math.max(0.2, (h - step) * Math.max(0.3, ray.dot(look))) }
+  else { step = -Math.max(d, 0.4) * (f - 1); dep = d - step }
+  const to = camera.position.clone().addScaledVector(ray, step); if (to.y < low) { if (camera.position.y <= low + 0.001 && f < 1) return; to.addScaledVector(ray, ray.y ? (low - to.y) / ray.y : 0); if (to.y < low) to.y = low } camera.position.copy(to); ctl.target.copy(to).addScaledVector(look, dep); draw3(4) }
+c3.addEventListener('wheel', e => { if (walk) return; e.preventDefault(); e.stopImmediatePropagation(); const r = c3.getBoundingClientRect(), dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1); zoomAt(Math.exp(Math.max(-400, Math.min(400, dy)) * (e.ctrlKey ? 0.008 : 0.0015)), (e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2) }, { passive: false, capture: true });
+const zoom3 = k => zoomAt(k);
 $('#b3in').onclick = () => zoom3(0.7); $('#b3out').onclick = () => zoom3(1 / 0.7);
 c3.addEventListener('dblclick', e => { if (!R || walk || brush.on) return; const r = c3.getBoundingClientRect(), rc = new THREE.Raycaster(); rc.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), camera);
   const hit = rc.intersectObjects([...grp.children, ground], true)[0]; if (!hit) return; const d = hit.point.clone().sub(ctl.target); ctl.target.add(d); camera.position.add(d); zoom3(0.5) });
 // draw only when something moved or changed, and not at all while the 3D pane is hidden
 let need3 = 3; const draw3 = (n = 3) => { need3 = Math.max(need3, n) };
 if (R) { R.shadowMap.autoUpdate = false; ctl.addEventListener('change', () => draw3(2)); c3.addEventListener('webglcontextrestored', () => rebuild3D());
-  (function loop() { requestAnimationFrame(loop); if (!c3.offsetParent) return; if (walk) { stepWalk(); return R.render(scene, camera) } ctl.update(); if (need3 > 0) { need3--; R.render(scene, camera) } })() }
+  (function loop() { requestAnimationFrame(loop); if (!c3.offsetParent) return; if (walk) { stepWalk(); aimSun(false); return R.render(scene, camera) } ctl.update(); if (need3 > 0) freeZoom(); if (need3 > 0) { need3--; R.render(scene, camera) } })() }
 // click to select in 3D
 let d3 = null; c3.addEventListener('pointerdown', e => d3 = [e.clientX, e.clientY]);
 c3.addEventListener('pointerup', e => { if (!d3 || Math.hypot(e.clientX - d3[0], e.clientY - d3[1]) > 5) return; const r = c3.getBoundingClientRect(), rc = new THREE.Raycaster();
@@ -1323,8 +1340,10 @@ function paveMeshes(add, base) { const ceil = inkOf('ceil') || '#e9e9e6';
       const g = new THREE.ExtrudeGeometry(sh, { depth: t, bevelEnabled: false }); g.rotateX(-Math.PI / 2); add(m === M.sel ? g : tint(g, (x, y) => y < -0.5 ? ceil : y > 0.5 ? inkOf('roof', a.pc) || '#a7adb3' : inkOf('edge') || '#efe8da'), m === M.sel ? m : M_V, 0, b + a.base, 0, 0, { k: 'pave', id: a.id }); for (const [x, y] of a.falls?.drains || []) add(new THREE.CylinderGeometry(0.1, 0.13, 0.06, 12), M.frame, x, b + a.base + t + 0.03, y, 0, { k: 'pave', id: a.id });
       if (a.up > 0.02) for (const [r, s] of [[a.pts, 1], [a.hole, -1]]) if (r) { const c = ringIn(r, 0.075 * s); c.forEach((p, i) => bar(p, c[(i + 1) % c.length], 0.15, a.up, b + a.base + t, isSel('pave', a.id) ? M.sel : paintM(M.render, 'edge'))) } continue }
     if (a.kind === 'ramp') {
-      const h = [a.low, a.low, a.high, a.high], v = [];
-      for (let i = 0; i < 4; i++) v.push([a.pts[i][0], b + h[i], a.pts[i][1]]); for (let i = 0; i < 4; i++) v.push([a.pts[i][0], b + Math.min(a.low, a.high) - t, a.pts[i][1]]);
+      const h = [a.low, a.low, a.high, a.high], v = [], R4 = a.pts.map(p => [...p]), on = P.pave.find(q => q.kind === 'paving' && q.lv === a.lv && Math.abs(q.top - a.high) < 0.02 && (m => inPoly(m, q.pts) && !(q.hole && inPoly(m, q.hole)))({ x: (a.pts[2][0] + a.pts[3][0]) / 2, y: (a.pts[2][1] + a.pts[3][1]) / 2 }));
+      // lapping over the paving at the top makes two surfaces fight for the same place: stop the ramp at the edge
+      if (on) { const L = D(R4[2][0] - R4[1][0], R4[2][1] - R4[1][1]) || 1, ux = (R4[1][0] - R4[2][0]) / L, uy = (R4[1][1] - R4[2][1]) / L, mx = (R4[2][0] + R4[3][0]) / 2, my = (R4[2][1] + R4[3][1]) / 2; for (let k = 0.01; k < Math.min(0.8, L / 3); k += 0.01) { const m = { x: mx + ux * k, y: my + uy * k }; if (!(inPoly(m, on.pts) && !(on.hole && inPoly(m, on.hole)))) { for (const i of [2, 3]) { R4[i][0] += ux * (k - 0.005); R4[i][1] += uy * (k - 0.005) } break } } }
+      for (let i = 0; i < 4; i++) v.push([R4[i][0], b + h[i], R4[i][1]]); for (let i = 0; i < 4; i++) v.push([R4[i][0], b + Math.min(a.low, a.high) - t, R4[i][1]]);
       const F4 = [[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]], pos = [];
       for (const [p, q, r, w] of F4) for (const k of [p, q, r, p, r, w]) pos.push(...v[k]);
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
@@ -1407,7 +1426,8 @@ const crossing = (x0, y0, x1, y1, q) => { const o = (ax, ay, bx, by, cx, cy) => 
   const pad = $('#wkPad'), mv = e => { const r = pad.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * 2 - 1, y = (e.clientY - r.top) / r.height * 2 - 1, n = Math.max(1, D(x, y)); walk.jx = x / n; walk.jy = y / n; pad.firstElementChild.style.transform = `translate(${walk.jx * 30}px,${walk.jy * 30}px)` }; pad.addEventListener('pointerdown', e => { if (!walk) return; stopTour(); pad.setPointerCapture(e.pointerId); mv(e) }); pad.addEventListener('pointermove', e => { if (walk && e.buttons) mv(e) }); for (const t of ['pointerup', 'pointercancel']) pad.addEventListener(t, () => { if (walk) walk.jx = walk.jy = 0; pad.firstElementChild.style.transform = '' });
   $('#b3walk').onclick = () => walk ? endWalk() : startWalk(); $('#wkExit').onclick = endWalk; $('#wkTour').onclick = () => walk.tour ? stopTour() : startTour(false); $('#wkRec').onclick = () => walk.rec ? stopTour() : startTour(true); $('#wkLv').onchange = e => { stopTour(); cur = e.target.value; enterLevel(cur); renderSide(); e.target.blur() }; $('#wkSp').onchange = e => { walk.speed = +e.target.value; tourLabel(); e.target.blur() }; $('#b3paint').onclick = () => setPaint(!brush.on) }
 // zoom buttons on the plan, sections and elevations
-const zoom2 = k => { const r = cv.getBoundingClientRect(), x = r.width / 2, y = r.height / 2, n = Math.max(0.02, Math.min(400, cam.s * k)); cam.ox = x - (x - cam.ox) * n / cam.s; cam.oy = y - (y - cam.oy) * n / cam.s; cam.s = n; drawPlan() };
+const ZMIN = 1e-4, ZMAX = 2e5; // in practice, no limit
+const zoom2 = k => { const r = cv.getBoundingClientRect(), x = r.width / 2, y = r.height / 2, n = Math.max(ZMIN, Math.min(ZMAX, cam.s * k)); cam.ox = x - (x - cam.ox) * n / cam.s; cam.oy = y - (y - cam.oy) * n / cam.s; cam.s = n; drawPlan() };
 $('#p2in').onclick = () => zoom2(1.4); $('#p2out').onclick = () => zoom2(1 / 1.4); $('#p2fit').onclick = () => fitPlan();
 
 /* ---------------- roof plan, sections and elevations ---------------- */

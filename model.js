@@ -52,7 +52,12 @@ export function extendedWalls(P, lv) {
 }
 
 // Slab rectangles for a level (enclosed rooms + walls), from the same routine KEYSTONE uses on PDFs.
+const slabMemo = new Map();
 export function slabFor(P, lv) {
+  const key = JSON.stringify([lv, P.walls.filter(w => w.lv === lv).map(w => [w.id, w.x1, w.y1, w.x2, w.y2, w.t]), P.openings.map(o => [o.wall, o.off, o.w])]), hit = slabMemo.get(key); if (hit) return hit;
+  const out = slabOf(P, lv); if (slabMemo.size > 11) slabMemo.delete(slabMemo.keys().next().value); slabMemo.set(key, out); return out;
+}
+function slabOf(P, lv) {
   const ws = extendedWalls(P, lv).map(e => ({ x0: e.ax, z0: e.ay, x1: e.bx, z1: e.by, t: e.w.t }));
   if (!ws.length) return [];
   const ops = P.openings.map(o => { const w = P.walls.find(x => x.id === o.wall); if (!w || w.lv !== lv) return null; const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
@@ -60,7 +65,8 @@ export function slabFor(P, lv) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const e of extendedWalls(P, lv)) { const h = e.w.t / 2, nx = -e.uy * h, ny = e.ux * h;
     for (const [px, py] of [[e.ax + nx, e.ay + ny], [e.ax - nx, e.ay - ny], [e.bx + nx, e.by + ny], [e.bx - nx, e.by - ny]]) { x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py) } }
-  return slabOutline(ws, ops, 800, 0.9).map(r => ({ x0: Math.max(r.x0, x0), x1: Math.min(r.x1, x1), z0: Math.max(r.z0, y0), z1: Math.min(r.z1, y1) })).filter(r => r.x1 - r.x0 > 0.01 && r.z1 - r.z0 > 0.01);
+  const R = slabOutline(ws, ops, 800, 0.9), out = R.map(r => ({ x0: Math.max(r.x0, x0), x1: Math.min(r.x1, x1), z0: Math.max(r.z0, y0), z1: Math.min(r.z1, y1) })).filter(r => r.x1 - r.x0 > 0.01 && r.z1 - r.z0 > 0.01);
+  if (R.polys?.length) out.polys = R.polys; return out;
 }
 
 export function quantities(P) {

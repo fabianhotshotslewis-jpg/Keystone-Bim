@@ -83,7 +83,7 @@ export function initDrawings(ctx) {
   host.addEventListener('pointermove', e => {
     if (!ptrs.has(e.pointerId)) { if (page && tool !== 'pan' && pts.length) { hover = constrain(P(e.clientX, e.clientY), e.shiftKey); overlay(); liveBar() } return }
     ptrs.set(e.pointerId, [e.clientX, e.clientY]);
-    if (ptrs.size === 2 && pinch) { const [a, b] = [...ptrs.values()], r = host.getBoundingClientRect(); const k = Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d; const nz = Math.max(.05, Math.min(80, pinch.z * k));
+    if (ptrs.size === 2 && pinch) { const [a, b] = [...ptrs.values()], r = host.getBoundingClientRect(); const k = Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d; const nz = Math.max(.002, Math.min(20000, pinch.z * k));
       const mx = pinch.m[0] - r.left, my = pinch.m[1] - r.top; tx = mx - (mx - pinch.tx) * nz / pinch.z; ty = my - (my - pinch.ty) * nz / pinch.z; z = nz; moved = true; update(); return }
     if (pinch) return; if (!moved) { if (Math.hypot(e.clientX - start[0], e.clientY - start[1]) < 6) return; moved = true }
     tx += e.clientX - last[0]; ty += e.clientY - last[1]; last = [e.clientX, e.clientY]; update() });
@@ -91,7 +91,7 @@ export function initDrawings(ctx) {
     if (!moved && ptrs.size === 0 && page) tap(constrain(P(e.clientX, e.clientY), e.shiftKey), e) };
   host.addEventListener('pointerup', up); host.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); pinch = null });
   host.addEventListener('wheel', e => { if (!page) return; e.preventDefault(); const r = host.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-    const nz = Math.max(.05, Math.min(80, z * Math.exp(-e.deltaY * .0015))); tx = mx - (mx - tx) * nz / z; ty = my - (my - ty) * nz / z; z = nz; update() }, { passive: false });
+    const nz = Math.max(.002, Math.min(20000, z * Math.exp(-e.deltaY * .0015))); tx = mx - (mx - tx) * nz / z; ty = my - (my - ty) * nz / z; z = nz; update() }, { passive: false });
   host.addEventListener('dblclick', e => { if (['len', 'area'].includes(tool) && pts.length) { pts.pop(); finish() } });
   function constrain(p, shift) { if (!shift || !pts.length) return p; const a = pts[pts.length - 1]; return Math.abs(p.x - a.x) > Math.abs(p.y - a.y) ? { x: p.x, y: a.y } : { x: a.x, y: p.y } }
 

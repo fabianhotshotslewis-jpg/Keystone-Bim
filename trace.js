@@ -214,12 +214,55 @@ export async function findScale(page, data, box) {
   return { ratio: r, mpu: r * PT, agree: bn, of: votes.length };
 }
 
-// Slab outline for walls drawn in the studio: walls/openings as {x0,z0,x1,z1,t}; returns rectangles in the same units.
+// Slab outline for walls drawn in the studio: walls/openings as {x0,z0,x1,z1,t}. Returns rectangles whose edges sit exactly on
+// the wall faces; where walls are slanted the list also carries .polys, smooth outlines for drawing.
 export function slabOutline(walls, openings = [], roomMax = 400, close = 0) {
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
   for (const w of walls) { const h = w.t / 2; x0 = Math.min(x0, w.x0 - h, w.x1 - h); x1 = Math.max(x1, w.x0 + h, w.x1 + h); z0 = Math.min(z0, w.z0 - h, w.z1 - h); z1 = Math.max(z1, w.z0 + h, w.z1 + h) }
   if (!isFinite(x0)) return [];
-  // beside a slanted wall the edge is made of small steps: finer ones, kept under the wall
-  const slant = walls.some(w => Math.min(Math.abs(w.x1 - w.x0), Math.abs(w.z1 - w.z0)) > 0.3);
-  return slabRects({ walls, openings, footprint: { x0: x0 - close, z0: z0 - close, x1: x1 + close, z1: z1 + close } }, roomMax, slant ? 0.1 : 0.2, close, slant ? 0.09 : 0);
+  const slant = walls.some(w => Math.min(Math.abs(w.x1 - w.x0), Math.abs(w.z1 - w.z0)) > 0.06), cell = (x1 - x0) * (z1 - z0) > 12000 ? 0.2 : 0.1, pad = close + 0.6, X0 = x0 - pad, Z0 = z0 - pad, nx = Math.ceil((x1 - x0 + 2 * pad) / cell), nz = Math.ceil((z1 - z0 + 2 * pad) / cell), N = nx * nz;
+  if (N > 6e6) return [{ x0, z0, x1, z1 }];
+  const all = walls.concat(openings);
+  // paint the walls, each grown by `grow`, square-ended
+  const paint = grow => { const g = new Uint8Array(N); for (const s of all) { const L = Math.hypot(s.x1 - s.x0, s.z1 - s.z0) || 1e-9, ux = (s.x1 - s.x0) / L, uz = (s.z1 - s.z0) / L, h = s.t / 2 + grow, e = grow + 0.001, R = h + e; const i0 = Math.max(0, Math.floor((Math.min(s.x0, s.x1) - R - X0) / cell)), i1 = Math.min(nx - 1, Math.ceil((Math.max(s.x0, s.x1) + R - X0) / cell)), j0 = Math.max(0, Math.floor((Math.min(s.z0, s.z1) - R - Z0) / cell)), j1 = Math.min(nz - 1, Math.ceil((Math.max(s.z0, s.z1) + R - Z0) / cell));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const px = X0 + (i + .5) * cell - s.x0, pz = Z0 + (j + .5) * cell - s.z0, a = px * ux + pz * uz, d = Math.abs(pz * ux - px * uz); if (d <= h && a >= -e && a <= L + e) g[j * nx + i] = 1 } } return g };
+  const q = new Int32Array(N), near = (c, f) => { const i = c % nx, j = (c / nx) | 0; if (i > 0) f(c - 1); if (i < nx - 1) f(c + 1); if (j > 0) f(c - nx); if (j < nz - 1) f(c + nx) };
+  // spaces shut in by what is painted: everything that cannot reach the edge, unless it is as big as a yard
+  const pockets = (g, out) => { const seen = new Uint8Array(N); for (let k = 0; k < N; k++) { if (g[k] || seen[k]) continue; let h = 0, t = 0, edge = false; q[t++] = k; seen[k] = 1; while (h < t) { const c = q[h++], i = c % nx, j = (c / nx) | 0; if (!i || !j || i === nx - 1 || j === nz - 1) edge = true; near(c, n => { if (!g[n] && !seen[n]) { seen[n] = 1; q[t++] = n } }) } if (!edge && t * cell * cell <= roomMax) for (let m = 0; m < t; m++) out[q[m]] = 1 } };
+  const thin = paint(0), base = thin.slice(); pockets(paint(cell * 0.75), base);
+  // take the rooms out to the walls round them
+  const grow = (m, r, stop) => { let h = 0, t = 0; const d = new Uint8Array(N); for (let k = 0; k < N; k++) if (m[k]) q[t++] = k; const end = Math.ceil(r / cell); while (h < t) { const c = q[h++]; if (d[c] >= end) continue; near(c, n => { if (!m[n] && !(stop && stop[n])) { m[n] = 1; d[n] = d[c] + 1; q[t++] = n } }) } };
+  const room = new Uint8Array(N); for (let k = 0; k < N; k++) room[k] = base[k] && !thin[k] ? 1 : 0; grow(room, cell * 1.5, thin);
+  const keep = new Uint8Array(N); for (let k = 0; k < N; k++) keep[k] = thin[k] || room[k];
+  // small gaps in the walls are bridged: fatten, fill, and bring the outside back in. A patch that mostly faces the open air is
+  // only a corner between two blocks, so it is left out.
+  if (close > 0) { const fat = paint(close), f2 = fat.slice(); pockets(fat, f2); const dist = new Float32Array(N); for (let k = 0; k < N; k++) dist[k] = f2[k] ? 1e9 : 0; const rel = (k, n, w) => { if (dist[n] + w < dist[k]) dist[k] = dist[n] + w };
+    for (let j = 1; j < nz - 1; j++) for (let i = 1; i < nx - 1; i++) { const k = j * nx + i; if (dist[k]) { rel(k, k - 1, 1); rel(k, k - nx, 1); rel(k, k - nx - 1, 1.414); rel(k, k - nx + 1, 1.414) } }
+    for (let j = nz - 2; j > 0; j--) for (let i = nx - 2; i > 0; i--) { const k = j * nx + i; if (dist[k]) { rel(k, k + 1, 1); rel(k, k + nx, 1); rel(k, k + nx + 1, 1.414); rel(k, k + nx - 1, 1.414) } }
+    const add = new Uint8Array(N), seen = new Uint8Array(N); for (let k = 0; k < N; k++) add[k] = !keep[k] && dist[k] * cell > close + cell * 0.5 ? 1 : 0;
+    for (let k = 0; k < N; k++) { if (!add[k] || seen[k]) continue; let h = 0, t = 0, air = 0, per = 0; q[t++] = k; seen[k] = 1; while (h < t) near(q[h++], n => { if (add[n]) { if (!seen[n]) { seen[n] = 1; q[t++] = n } } else { per++; if (!keep[n]) air++ } }); if (air < per * 0.22) for (let m = 0; m < t; m++) keep[q[m]] = 1 } }
+  const at = (x, z) => { const i = Math.floor((x - X0) / cell), j = Math.floor((z - Z0) / cell); return i >= 0 && j >= 0 && i < nx && j < nz && keep[j * nx + i] };
+  let rects;
+  if (!slant) { // squared to the wall faces
+    const lines = a => { a.sort((p, q) => p - q); const o = []; for (const v of a) if (!o.length || v - o[o.length - 1] > 0.012) o.push(v); return o }, V = [], H = []; for (const w of walls) { const v = Math.abs(w.x1 - w.x0) < Math.abs(w.z1 - w.z0), h = w.t / 2; if (v) { V.push((w.x0 + w.x1) / 2 - h, (w.x0 + w.x1) / 2 + h); H.push(Math.min(w.z0, w.z1), Math.max(w.z0, w.z1)) } else { H.push((w.z0 + w.z1) / 2 - h, (w.z0 + w.z1) / 2 + h); V.push(Math.min(w.x0, w.x1), Math.max(w.x0, w.x1)) } }
+    const xs = lines(V), zs = lines(H); rects = []; let open = new Map(); for (let j = 0; j + 1 < zs.length; j++) { const runs = []; for (let i = 0; i + 1 < xs.length; i++) { let n = 0; for (const a of [0.1, 0.3, 0.5, 0.7, 0.9]) for (const b of [0.1, 0.3, 0.5, 0.7, 0.9]) n += at(xs[i] + (xs[i + 1] - xs[i]) * a, zs[j] + (zs[j + 1] - zs[j]) * b) ? 1 : 0; const l = runs[runs.length - 1]; if (n > 12) { if (l && l[1] === i) l[1] = i + 1; else runs.push([i, i + 1]) } }
+      const next = new Map(); for (const [a, b] of runs) { const k = a + ',' + b, r = open.get(k); if (r) { r.z1 = zs[j + 1]; next.set(k, r) } else { const nr = { x0: xs[a], x1: xs[b], z0: zs[j], z1: zs[j + 1] }; rects.push(nr); next.set(k, nr) } } open = next } }
+  else { rects = []; let open = new Map(); for (let j = 0; j < nz; j++) { const next = new Map(); for (let i = 0; i < nx;) { if (!keep[j * nx + i]) { i++; continue } let e = i; while (e < nx && keep[j * nx + e]) e++; const k = i + ',' + e, r = open.get(k); if (r) { r.z1 = Z0 + (j + 1) * cell; next.set(k, r) } else { const nr = { x0: X0 + i * cell, x1: X0 + e * cell, z0: Z0 + j * cell, z1: Z0 + (j + 1) * cell }; rects.push(nr); next.set(k, nr) } i = e } open = next } }
+  const out = rects.map(r => ({ x0: +r.x0.toFixed(3), z0: +r.z0.toFixed(3), x1: +r.x1.toFixed(3), z1: +r.z1.toFixed(3) }));
+  if (slant) out.polys = smoothEdges(keep, nx, nz, X0, Z0, cell, walls);
+  return out;
+}
+// walk round the painted cells and straighten the steps, then lay each straight run on the wall face it follows
+function smoothEdges(keep, nx, nz, X0, Z0, cell, walls) {
+  const k = (i, j) => i >= 0 && j >= 0 && i < nx && j < nz && keep[j * nx + i] ? 1 : 0, from = new Map(), W = nx + 1, put = (a, b) => (from.get(a) || from.set(a, []).get(a)).push(b);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) if (k(i, j)) { const a = j * W + i; if (!k(i, j - 1)) put(a, a + 1); if (!k(i + 1, j)) put(a + 1, a + 1 + W); if (!k(i, j + 1)) put(a + 1 + W, a + W); if (!k(i - 1, j)) put(a + W, a) }
+  const faces = []; for (const w of walls) { const L = Math.hypot(w.x1 - w.x0, w.z1 - w.z0); if (L < 0.3) continue; const ux = (w.x1 - w.x0) / L, uz = (w.z1 - w.z0) / L, h = w.t / 2; for (const s of [1, -1]) faces.push({ x: w.x0 - uz * h * s, z: w.z0 + ux * h * s, ux, uz }); faces.push({ x: w.x0, z: w.z0, ux: -uz, uz: ux }, { x: w.x1, z: w.z1, ux: -uz, uz: ux }) }
+  const loops = []; for (const [s] of from) while (from.get(s)?.length) { const l = []; let c = s; do { l.push([X0 + (c % W) * cell, Z0 + Math.floor(c / W) * cell]); const o = from.get(c); c = o?.length ? o.pop() : null } while (c != null && c !== s); if (l.length > 3) loops.push(l) }
+  const dp = (p, tol) => { const keepI = new Set([0, p.length - 1]), st = [[0, p.length - 1]]; while (st.length) { const [a, b] = st.pop(); let m = tol, mi = -1; const dx = p[b][0] - p[a][0], dz = p[b][1] - p[a][1], L = Math.hypot(dx, dz); for (let i = a + 1; i < b; i++) { const d = L < 1e-6 ? Math.hypot(p[i][0] - p[a][0], p[i][1] - p[a][1]) : Math.abs((p[i][0] - p[a][0]) * dz - (p[i][1] - p[a][1]) * dx) / L; if (d > m) { m = d; mi = i } } if (mi > 0) { keepI.add(mi); st.push([a, mi], [mi, b]) } } return [...keepI].sort((a, b) => a - b).map(i => p[i]) };
+  const clean = loops.map(l => { // start at a far corner so the first point is a real one
+    let fi = 0, fd = -1; l.forEach((p, i) => { const d = p[0] + p[1] * 1.0001; if (d > fd) { fd = d; fi = i } }); const r = [...l.slice(fi), ...l.slice(0, fi)]; r.push(r[0]); const c = dp(r, cell * 1.3); c.pop(); if (c.length < 3) return null;
+    const E = c.map((p, i) => { const n = c[(i + 1) % c.length], L = Math.hypot(n[0] - p[0], n[1] - p[1]) || 1e-9, e = { x: p[0], z: p[1], ux: (n[0] - p[0]) / L, uz: (n[1] - p[1]) / L }; let b = null; if (L > 0.25) for (const f of faces) { const cr = Math.abs(f.ux * e.uz - f.uz * e.ux); if (cr > Math.min(0.35, 0.05 + 0.16 / L)) continue; const mx = (p[0] + n[0]) / 2 - f.x, mz = (p[1] + n[1]) / 2 - f.z, d = Math.abs(mx * f.uz - mz * f.ux); if (d < 0.16 && (!b || d + cr < b.d)) b = { d: d + cr, f } } return b ? { ...b.f } : e });
+    return c.map((p, i) => { const a = E[(i + c.length - 1) % c.length], b = E[i], D = a.ux * b.uz - a.uz * b.ux; if (Math.abs(D) < 0.05) return p; const t = ((b.x - a.x) * b.uz - (b.z - a.z) * b.ux) / D, q = [a.x + a.ux * t, a.z + a.uz * t]; return Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.35 ? q : p }) }).filter(Boolean);
+  const area = l => l.reduce((s, [x, z], i) => { const n = l[(i + 1) % l.length]; return s + x * n[1] - n[0] * z }, 0) / 2, sgn = Math.sign(clean.reduce((m, l) => Math.abs(area(l)) > Math.abs(m) ? area(l) : m, 0)), inP = (p, l) => { let c = false; for (let i = 0, j = l.length - 1; i < l.length; j = i++) if (l[i][1] > p[1] !== l[j][1] > p[1] && p[0] < (l[j][0] - l[i][0]) * (p[1] - l[i][1]) / (l[j][1] - l[i][1]) + l[i][0]) c = !c; return c };
+  const outs = clean.filter(l => Math.sign(area(l)) === sgn && Math.abs(area(l)) > 0.05).map(l => ({ pts: l, holes: [] })); for (const l of clean) if (Math.sign(area(l)) === -sgn && Math.abs(area(l)) > 0.05) outs.find(o => inP(l[0], o.pts))?.holes.push(l); return outs;
 }
