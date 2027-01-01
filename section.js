@@ -1,7 +1,8 @@
 // KRONOS — sections and elevations worked out from the model (no DOM).
 // A view looks along `look` from a line on the plan. What the line passes through is cut; what lies behind is seen, nearest last.
 // Result is in view coordinates: u to the right, z up (metres, project datum).
-import { railBits, railAt, archParts } from './porch.js';
+import { railBits, railAt, archParts, pathLen } from './porch.js';
+import { ironOf, ironLines } from './iron.js';
 import { wallParts, corners } from './retain.js';
 import { partsOf } from './stairs.js';
 import { pitched } from './roofs.js';
@@ -30,6 +31,8 @@ export function solids(P) {
     else if (a.kind === 'parts') { if (a.mat !== 'mark' && a.name !== 'Roof laths') for (const m of a.m) { const c = corners(m).c, up = Math.hypot(m[3] - m[0], m[4] - m[1]) < 0.01, h = Math.max(m[6], 0.02) / 2; out.push({ m: 'rc', poly: up ? [[m[0] - h, m[1] - h], [m[0] + h, m[1] - h], [m[0] + h, m[1] + h], [m[0] - h, m[1] + h]] : quad(m[0], m[1], m[3], m[4], m[6]), z0: b + Math.min(...c.map(p => p[2])), z1: b + Math.max(...c.map(p => p[2])) }) } }
     else if (a.kind === 'ramp') out.push({ m: 'rc', poly: a.pts, z0: b + Math.min(a.low, a.high) - t, zt: [a.low, a.low, a.high, a.high].map(v => b + v), z1: b + Math.max(a.low, a.high) });
     else if (a.kind === 'beam') out.push({ m: 'rc', found: a.ground && !a.show, poly: quad(...a.pts[0], ...a.pts[1], a.w), z0: b + a.top - a.d, z1: b + a.top - (a.over || 0) });
+    else if (a.kind === 'rail' && (a.st === 'grille' || a.st === 'gate')) { const L = pathLen(a.pts), g = a.st === 'gate', z = b + a.base; for (let i = 1; i < a.pts.length; i++) out.push({ m: 'rail', poly: quad(...a.pts[i - 1], ...a.pts[i], 0.04), z0: z, z1: z + a.h + (a.rise || 0), rail: a.pts, iron: i === 1 ? ironLines(ironOf(a, L)).map(l => l.map(([x, y]) => [railAt(a, Math.max(0, Math.min(L, x + L / 2))).p, z + y])) : [] });
+      if (g && a.pil !== false) for (const p of [a.pts[0], a.pts.at(-1)]) { const sq = (k, z0, z1) => out.push({ m: 'block', poly: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [p[0] + x * k / 2, p[1] + y * k / 2]), z0: z + z0, z1: z + z1 }); sq(a.ps, 0, a.ph); sq(a.ps * 1.25, a.ph, a.ph + 0.08); sq(a.ps * 1.05, a.ph + 0.08, a.ph + 0.14); if (a.lamp) { sq(0.05, a.ph + 0.14, a.ph + 0.28); sq(0.2, a.ph + 0.28, a.ph + 0.52); sq(0.12, a.ph + 0.52, a.ph + 0.6) } } }
     else if (a.kind === 'rail' && a.st) { for (const [s0, s1, z0, z1, w, m, tilt] of railBits(a)) { const A = railAt(a, s0 + 1e-4), B = railAt(a, s1 - 1e-4), c = railAt(a, (s0 + s1) / 2), pq = A.i === B.i ? [A.p, B.p] : [[c.p[0] - c.u[0] * (s1 - s0) / 2, c.p[1] - c.u[1] * (s1 - s0) / 2], [c.p[0] + c.u[0] * (s1 - s0) / 2, c.p[1] + c.u[1] * (s1 - s0) / 2]], zm = (z0 + z1) / 2, t = (z1 - z0) / 2, z = b + a.base; if (tilt) { const k = (s1 - s0) / 2, x = k * Math.cos(tilt), y = k * Math.sin(tilt), p = [c.p[0] - c.u[0] * x, c.p[1] - c.u[1] * x], q = [c.p[0] + c.u[0] * x, c.p[1] + c.u[1] * x]; out.push({ m: 'rc', slope: true, poly: quad(...p, ...q, w), z0: z + zm - Math.abs(y) - t, zb: [-y, y, y, -y].map(v => z + zm + v - t), zt: [-y, y, y, -y].map(v => z + zm + v + t), z1: z + zm + Math.abs(y) + t }); continue }
       if (m === 'vase' || m === 'wavy') { const H = z1 - z0; for (const [u0, u1, k] of [[0, 0.1, 1], [0.1, 0.5, 0.95], [0.5, 0.9, 0.5], [0.9, 1, 0.95]]) { const d = (s1 - s0) * k / 2; out.push({ m: 'rc', poly: quad(c.p[0] - c.u[0] * d, c.p[1] - c.u[1] * d, c.p[0] + c.u[0] * d, c.p[1] + c.u[1] * d, w * k), z0: z + z0 + H * u0, z1: z + z0 + H * u1 }) } continue }
       out.push({ m: m === 'block' ? 'block' : 'rc', ...(a.pts.length > 2 && s1 - s0 > 0.13 ? { soft: true } : {}), poly: quad(...pq[0], ...pq[1], w), z0: z + z0, z1: z + z1 }) } }
@@ -62,7 +65,7 @@ export function makeView(P, v) {
     const mid = pts.reduce((t, p) => t + p[2], 0) / pts.length, it = { m: s.m, g: s.g, a, b, z0: s.z0, z1: s.z1, d: near, mid, pave: s.pave, ...(s.soft ? { soft: true } : {}) };
     if (s.zt) it.top = [pts.reduce((p, q) => q[0] < p[0] ? q : p)[1], pts.reduce((p, q) => q[0] > p[0] ? q : p)[1]], it.flat = Math.abs(it.top[0] - it.top[1]) < 0.01;
     if (s.slope) { const lo = []; for (let i = 0; i < n; i++) { const j = (i + 1) % n; if (ds[i] >= 0) lo.push([us[i], s.zb[i]]); if (ds[i] < 0 !== ds[j] < 0) { const k = ds[i] / (ds[i] - ds[j]); lo.push([us[i] + (us[j] - us[i]) * k, s.zb[i] + (s.zb[j] - s.zb[i]) * k]) } } delete it.top; it.slope = true; if (s.soft) { const ends = l => [l.reduce((p, q) => q[0] < p[0] ? q : p), l.reduce((p, q) => q[0] > p[0] ? q : p)].map(p => [Math.max(a, Math.min(b, p[0])), p[1]]); it.edges = [ends(pts), ends(lo)] } it.shape = hull([...pts.map(p => [p[0], p[1]]), ...lo].map(p => [Math.max(a, Math.min(b, p[0])), p[1]])) }
-    if (s.rail) { it.rail = true; it.bars = s.bars }
+    if (s.rail) { it.rail = true; it.bars = s.bars; if (s.iron) it.iron = s.iron.map(l => l.map(([p, z]) => [U(p), z])) }
     if (s.ops?.length && Math.abs(s.axis[0] * rx + s.axis[1] * ry) > 0.5) it.ops = s.ops.filter(o => Dp(o.p) >= 0 && Dp(o.q) >= 0).map(o => { const p = U(o.p), q = U(o.q), dir = s.axis[0] * rx + s.axis[1] * ry; return { o: o.o, a: Math.min(p, q), b: Math.max(p, q), z0: o.z0, z1: o.z1, hingeLeft: o.o.hs === 'b' ? dir < 0 : dir > 0 } }).filter(o => o.a >= -0.01 && o.b <= span + 0.01);
     seen.push(it);
   }
