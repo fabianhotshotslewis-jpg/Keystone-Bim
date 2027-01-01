@@ -60,9 +60,11 @@ export function extendedWalls(P, lv) {
 }
 
 // Slab rectangles for a level (enclosed rooms + walls), from the same routine KEYSTONE uses on PDFs.
+// a part of a floor laid lower than the rest: cut out of the slab, with its own piece in the gap
+const dips = (P, lv) => (P.pave || []).filter(a => a.dip && a.lv === lv).map(a => a.pts);
 const slabMemo = new Map();
 export function slabFor(P, lv, roof = false) { // roof: the slab over this storey, which stairs do not come through
-  const key = JSON.stringify([lv, P.walls.filter(w => w.lv === lv).map(w => [w.id, w.x1, w.y1, w.x2, w.y2, w.t]), P.openings.map(o => [o.wall, o.off, o.w]), roof ? 0 : wellsIn(P, lv)]), hit = slabMemo.get(key); if (hit) return hit;
+  const key = JSON.stringify([lv, P.walls.filter(w => w.lv === lv).map(w => [w.id, w.x1, w.y1, w.x2, w.y2, w.t]), P.openings.map(o => [o.wall, o.off, o.w]), roof ? 0 : [wellsIn(P, lv), dips(P, lv)]]), hit = slabMemo.get(key); if (hit) return hit;
   const out = slabOf(P, lv, roof); if (slabMemo.size > 11) slabMemo.delete(slabMemo.keys().next().value); slabMemo.set(key, out); return out;
 }
 function slabOf(P, lv, roof) {
@@ -75,7 +77,7 @@ function slabOf(P, lv, roof) {
     for (const [px, py] of [[e.ax + nx, e.ay + ny], [e.ax - nx, e.ay - ny], [e.bx + nx, e.by + ny], [e.bx - nx, e.by - ny]]) { x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py) } }
   const R = slabOutline(ws, ops, 800, 0.9), out = R.map(r => ({ x0: Math.max(r.x0, x0), x1: Math.min(r.x1, x1), z0: Math.max(r.z0, y0), z1: Math.min(r.z1, y1) })).filter(r => r.x1 - r.x0 > 0.01 && r.z1 - r.z0 > 0.01);
   // stairs coming up through this floor need an opening in it
-  const W = roof ? [] : wellsIn(P, lv); if (W.length) { const inn = (p, r) => { let on = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) if ((r[i][1] > p[1]) !== (r[j][1] > p[1]) && p[0] < (r[j][0] - r[i][0]) * (p[1] - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) on = !on; return on };
+  const W = roof ? [] : [...wellsIn(P, lv), ...dips(P, lv)]; if (W.length) { const inn = (p, r) => { let on = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) if ((r[i][1] > p[1]) !== (r[j][1] > p[1]) && p[0] < (r[j][0] - r[i][0]) * (p[1] - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) on = !on; return on };
     if (R.polys?.length) { out.polys = R.polys.map(q => ({ ...q, holes: [...(q.holes || []), ...W.filter(w => w.every(p => inn(p, q.pts)))] })); return out }
     let S = out; for (const w of W) { const b = [Math.min(...w.map(p => p[0])), Math.min(...w.map(p => p[1])), Math.max(...w.map(p => p[0])), Math.max(...w.map(p => p[1]))]; S = S.flatMap(r => b[2] <= r.x0 || b[0] >= r.x1 || b[3] <= r.z0 || b[1] >= r.z1 ? [r] : [{ ...r, x1: Math.max(r.x0, b[0]) }, { ...r, x0: Math.min(r.x1, b[2]) }, { ...r, x0: Math.max(r.x0, b[0]), x1: Math.min(r.x1, b[2]), z1: Math.max(r.z0, b[1]) }, { ...r, x0: Math.max(r.x0, b[0]), x1: Math.min(r.x1, b[2]), z0: Math.min(r.z1, b[3]) }].filter(q => q.x1 - q.x0 > 0.01 && q.z1 - q.z0 > 0.01)) } return S }
   if (R.polys?.length) out.polys = R.polys; return out;
