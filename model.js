@@ -13,7 +13,7 @@ export const uid = p => p + Math.random().toString(36).slice(2, 9);
 
 export function newProject(name = 'New project') {
   return { v: 1, id: uid('P'), name, updated: Date.now(), levels: [{ id: 'L1', name: 'Ground floor', elev: 0, height: 3.0 }],
-    walls: [], openings: [], columns: [], settings: { roofSlab: true, slabT: 0.15 } };
+    walls: [], openings: [], columns: [], fix: [], settings: { roofSlab: true, slabT: 0.15 } };
 }
 export function sampleProject() {
   const P = newProject('Sample classroom');
@@ -108,4 +108,13 @@ export function foundations(P) {
   for (const t of out.strips) { const k = 's' + t.fw + 'x' + t.fd; t.mark = tm[k] ||= 'SF' + ++sf }
   for (const p of out.pads) { const k = 'p' + p.pw + 'x' + p.pd; p.mark = tm[k] ||= 'PF' + ++pf }
   out.q = q; return out;
+}
+
+// hung ceilings: a flat ceiling a set distance under the roof slab, over everything the roof covers inside its edge
+export function ceilingsOf(P) {
+  const d = P.settings?.ceilD || 0; if (!(d > 0.02)) return []; const top = [...P.levels].sort((a, b) => b.elev - a.elev)[0]; if (!top) return [];
+  const inset = (r, k) => { const n = r.length, A = r.reduce((s, [x, y], i) => { const [x2, y2] = r[(i + 1) % n]; return s + x * y2 - x2 * y }, 0) > 0 ? 1 : -1, L = r.map((p, i) => { const q = r[(i + 1) % n], l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, nx = -(q[1] - p[1]) / l * k * A, ny = (q[0] - p[0]) / l * k * A; return { x: p[0] + nx, y: p[1] + ny, dx: (q[0] - p[0]) / l, dy: (q[1] - p[1]) / l } }); return L.map((b, i) => { const a = L[(i + n - 1) % n], D = a.dx * b.dy - a.dy * b.dx; if (Math.abs(D) < 1e-6) return [b.x, b.y]; const t = ((b.x - a.x) * b.dy - (b.y - a.y) * b.dx) / D; return [a.x + a.dx * t, a.y + a.dy * t] }) };
+  const out = [], rf = (P.pave || []).filter(a => a.kind === 'roof'), t = P.settings.ceilT || 0.05; for (const a of rf) { const lv = level(P, a.lv) || top, z0 = lv.elev + a.base - d; out.push({ pts: inset(a.pts, 0.36), holes: a.hole ? [inset(a.hole, -0.16)] : [], z0, z1: z0 + t }) }
+  if (!rf.length) { const S = slabFor(P, top.id), z0 = top.elev + top.height - d; if (S.polys) for (const q of S.polys) out.push({ pts: inset(q.pts, 0.05), holes: q.holes, z0, z1: z0 + t }); else for (const r of S) out.push({ pts: [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]], holes: [], z0, z1: z0 + t }) }
+  return out;
 }

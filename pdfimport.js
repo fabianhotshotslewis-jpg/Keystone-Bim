@@ -3,6 +3,7 @@
 // finds the walls (heavy lines), windows (light lines in line with walls), doors and other openings, splits a
 // sheet into buildings, and places each building on the site by matching its room names with the overall plan.
 import { extract, weights, autoWeight, detect, findScale, readLevels, textItems, printedScale, parseLen } from './trace.js';
+import { fittings } from './fittings.js';
 import { fuse, register, runs } from './fuse.js';
 
 const PT = 0.0254 / 72;
@@ -83,6 +84,9 @@ export async function analyse(page, s, OPS) {
     if (own && Math.abs(own.ratio / ratio - 1) > 0.08) {
       // read at the sheet's scale but drawn at its own: resize everything it found
       const k = own.ratio / ratio;
+      // better still, read that part of the sheet again at the right scale: thin things such as door leaves are judged by size
+      { const B = b.sheetBox, pad = 1.6 / mpu, bx = { x0: Math.max(box.x0, Math.min(B.x0, B.x1) - pad), x1: Math.min(box.x1, Math.max(B.x0, B.x1) + pad), y0: Math.max(box.y0, Math.min(B.y0, B.y1) - pad), y1: Math.min(box.y1, Math.max(B.y0, B.y1) + pad) }, m2 = own.ratio * PT, q = scan(s, data, bx, m2).sort((p, q) => q.len - p.len)[0];
+        if (q && Math.abs(q.len / (b.len * k) - 1) < 0.2) { const dx = (bx.x0 - box.x0) * m2, dz = (bx.y0 - box.y0) * m2; for (const w of q.walls) { w.x1 += dx; w.x2 += dx; w.y1 += dz; w.y2 += dz } for (const l of q.labels) { l.x += dx; l.z += dz } for (const c of q.cols || []) { c.x += dx; c.z += dz } q.bbox = { x0: q.bbox.x0 + dx, z0: q.bbox.z0 + dz, x1: q.bbox.x1 + dx, z1: q.bbox.z1 + dz }; q.name = b.name; q.origin = b.origin; q.sheetBox = b.sheetBox; q.mpu = m2; q.ratio = own.ratio; q.scaleFrom = 'its own dimensions (' + own.agree + ' of ' + own.of + ' agree)'; out.push(q); continue } }
       for (const w of b.walls) { w.x1 *= k; w.y1 *= k; w.x2 *= k; w.y2 *= k; w.t = Math.max(0.1, Math.min(0.35, w.t * k)); for (const o of w.openings) { o.off *= k; o.w *= k } }
       for (const l of b.labels) { l.x *= k; l.z *= k }
       b.bbox = { x0: b.bbox.x0 * k, z0: b.bbox.z0 * k, x1: b.bbox.x1 * k, z1: b.bbox.z1 * k }; b.len *= k; b.mpu = own.ratio * PT;
@@ -91,6 +95,7 @@ export async function analyse(page, s, OPS) {
     b.ratio = ratio; out.push(b);
   }
   buildings = out;
+  for (const b of buildings) try { b.fix = fittings(data, s.items, b, autoWeight(weights(data, box, mpu)) || 1) } catch (e) { b.fix = [] }
   // same name twice on one sheet (e.g. two pieces of one block): number them
   const seen = {}; for (const b of buildings) { seen[b.name] = (seen[b.name] || 0) + 1; if (seen[b.name] > 1) b.name += ' (' + seen[b.name] + ')' }
   const ox = box.x0, oy = box.y0, wallW = autoWeight(weights(data, box, mpu));
@@ -122,14 +127,18 @@ function scan(s, data, box, mpu, minLen = 12) {
   const opens = allOpen.map(o => ({ ...line(o), kind: o.kind }));
   // every drawn line in metres, by direction, to check what is drawn in a gap between two wall pieces
   const raw = {}; for (const g of data.segs) { if (g.x0 < box.x0 || g.x0 > box.x1 || g.y0 < box.y0 || g.y0 > box.y1) continue; const A = toM(g.x0, g.y0), B = toM(g.x1, g.y1); if (Math.hypot(B.x - A.x, B.z - A.z) < 0.05) continue;
-    const l = line({ x0: A.x, z0: A.z, x1: B.x, z1: B.z }); (raw[l.deg] ||= []).push(l) }
+    const l = line({ x0: A.x, z0: A.z, x1: B.x, z1: B.z }); l.w = g.w; (raw[l.deg] ||= []).push(l) }
   // points along door swings: short chords and curves, to tell which end a door hangs from and which side it opens to
   const cell = 1.2, sg = new Map(), sp = (x, z) => { const k = Math.floor(x / cell) + ',' + Math.floor(z / cell); (sg.get(k) || sg.set(k, []).get(k)).push([x, z]) };
   for (const g of data.segs) { if (Math.hypot(g.x1 - g.x0, g.y1 - g.y0) * mpu > 0.4) continue; for (const [x, y] of [[g.x0, g.y0], [g.x1, g.y1]]) { const P = toM(x, y); sp(P.x, P.z) } }
   const curves = data.arcs.filter(c => c.a && c.r * mpu > 0.35 && c.r * mpu < 2.2).map(c => [toM(...c.a), toM(...c.b)]);
   const swings = { near(x, z, r) { const out = []; for (let i = Math.floor((x - r) / cell); i <= Math.floor((x + r) / cell); i++) for (let j = Math.floor((z - r) / cell); j <= Math.floor((z + r) / cell); j++) { const l = sg.get(i + ',' + j); if (l) out.push(...l) } return out }, curves };
   // an open door leaf is two close lines too, but a swing starts at its tip: that is a door, not a bit of wall
-  for (let i = pieces.length - 1; i >= 0; i--) { const p = pieces[i], L = p.b - p.a; if (p.kind === 'wall' && L > 0.55 && L < 1.3 && p.t < 0.125 && swingOf(swings, p.deg, p.v, p.a, p.b).sw) { pieces.splice(i, 1) } }
+  const leaves = swings.leaves = [];
+  for (let i = pieces.length - 1; i >= 0; i--) { const p = pieces[i], L = p.b - p.a; if (p.kind === 'wall' && L > 0.55 && L < 1.3 && p.t < 0.125) { const q = swingOf(swings, p.deg, p.v, p.a, p.b, ['a', 'b'], 0.07); if (!q.sw) continue; pieces.splice(i, 1); const H = pt(p.deg, q.hs === 'a' ? p.a : p.b, p.v), T = pt(p.deg, q.hs === 'a' ? p.b : p.a, p.v), t = p.deg * Math.PI / 180; leaves.push({ H, d: { x: (T.x - H.x) / L, z: (T.z - H.z) / L }, n: { x: -Math.sin(t) * q.sw, z: Math.cos(t) * q.sw }, w: L }) } }
+  // leaves drawn in thinner lines than the walls
+  for (const [deg, l] of Object.entries(raw)) { const seen = new Set(), c = l.filter(r => { if (r.b - r.a < 0.55 || r.b - r.a > 1.3) return false; const k = Math.round(r.a * 100) + ',' + Math.round(r.b * 100) + ',' + Math.round(r.v * 100); return !seen.has(k) && seen.add(k) }).sort((p, q) => p.v - q.v); for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length && c[j].v - c[i].v < 0.085; j++) { const p = c[i], r = c[j]; if (r.v - p.v < 0.02 || Math.abs(p.a - r.a) > 0.03 || Math.abs(p.b - r.b) > 0.03) continue; const a = (p.a + r.a) / 2, b = (p.b + r.b) / 2, v = (p.v + r.v) / 2, L = b - a, M = pt(+deg, (a + b) / 2, v); if (leaves.some(q => Math.hypot(q.H.x + q.d.x * q.w / 2 - M.x, q.H.z + q.d.z * q.w / 2 - M.z) < 0.15)) continue; const q = swingOf(swings, +deg, v, a, b, ['a', 'b'], 0.07); if (!q.sw) continue;
+    const H = pt(+deg, q.hs === 'a' ? a : b, v), T = pt(+deg, q.hs === 'a' ? b : a, v), t = deg * Math.PI / 180; leaves.push({ H, d: { x: (T.x - H.x) / L, z: (T.z - H.z) / L }, n: { x: -Math.sin(t) * q.sw, z: Math.cos(t) * q.sw }, w: L }) } }
   // where every line has one weight, glass is told from wall by the line drawn down its middle
   if (plain) for (const p of pieces) { const mid = (raw[p.deg] || []).filter(r => Math.abs(r.v - p.v) < p.t * 0.25 + 0.005 && r.b > p.a && r.a < p.b).map(r => [Math.max(r.a, p.a), Math.min(r.b, p.b)]).sort((a, b) => a[0] - b[0]); let c = 0, e = p.a; for (const [a, b] of mid) if (b > e) { c += b - Math.max(a, e); e = b } if (p.b - p.a > 0.4 && c > 0.8 * (p.b - p.a)) p.kind = 'glass'; else if (p.b - p.a > 0.4 && pieces.some(q => q.deg === p.deg && q.t > 1.5 * p.t && Math.abs(q.v - p.v) < q.t * 0.35 && (Math.abs(q.a - p.b) < 0.1 || Math.abs(q.b - p.a) < 0.1))) p.kind = 'glass' }
   const buildings = groupPieces(pieces, raw).map(ps => assemble(ps, opens, tags, raw, swings)).filter(b => b.walls.length >= (minLen ? 4 : 1) && b.len >= minLen);
@@ -171,11 +180,11 @@ function groupPieces(ps, raw = {}) {
 
 // join the pieces on each wall line into whole walls with their doors and windows
 // hinge end ('a' start, 'b' end of the gap) and side (1 or -1 across the wall) of a door drawn in the gap a–b of a wall line
-function swingOf(sw, deg, v, a, b, ends = ['a', 'b']) {
+function swingOf(sw, deg, v, a, b, ends = ['a', 'b'], tol = 0.16) {
   let best = null; const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
   for (const e of ends) { const u0 = e === 'a' ? a : b, du = e === 'a' ? 1 : -1, H = pt(deg, u0, v), w = b - a, P = sw.near(H.x, H.z, w * 1.2);
     for (const side of [1, -1]) { let n = 0; const seen = new Set(), rs = [[], [], [], []];
-      for (const [x, z] of P) { const X = ((x - H.x) * c + (z - H.z) * s) * du, Y = (-(x - H.x) * s + (z - H.z) * c) * side, r = Math.hypot(X, Y); if (X < 0.1 * w || Y < 0.2 * w || r < 0.84 * w || r > 1.16 * w) continue; const k = Math.round(Math.atan2(Y, X) * 14); if (!seen.has(k)) { seen.add(k); n++ } rs[Math.max(0, Math.min(3, Math.floor((Math.atan2(Y, X) - 0.2) / 0.32)))].push(r / w) }
+      for (const [x, z] of P) { const X = ((x - H.x) * c + (z - H.z) * s) * du, Y = (-(x - H.x) * s + (z - H.z) * c) * side, r = Math.hypot(X, Y); if (X < 0.1 * w || Y < 0.2 * w || r < (1 - tol) * w || r > (1 + tol) * w) continue; const k = Math.round(Math.atan2(Y, X) * 14); if (!seen.has(k)) { seen.add(k); n++ } rs[Math.max(0, Math.min(3, Math.floor((Math.atan2(Y, X) - 0.2) / 0.32)))].push(r / w) }
       // a real swing runs the whole quarter circle at one radius; a socket symbol or a letter beside the wall does not
       if (!rs.every(l => l.length)) n = 0; else { const all = rs.flat().sort((p, q) => p - q), m = all[all.length >> 1]; if (!rs.every(l => l.some(r => Math.abs(r - m) < 0.08))) n = 0 }
       for (const [A, B] of sw.curves) for (const [p, q] of [[A, B], [B, A]]) { const X1 = ((p.x - H.x) * c + (p.z - H.z) * s) * du, Y1 = (-(p.x - H.x) * s + (p.z - H.z) * c) * side, X2 = ((q.x - H.x) * c + (q.z - H.z) * s) * du, Y2 = (-(q.x - H.x) * s + (q.z - H.z) * c) * side; if (Math.abs(X1 - w) < 0.2 * w && Math.abs(Y1) < 0.2 * w && Math.abs(X2) < 0.2 * w && Math.abs(Y2 - w) < 0.25 * w) n += 12 }
@@ -190,16 +199,25 @@ function assemble(ps, opens, tags, raw = {}, swings = null) {
   const walls = [];
   for (const L of lines) {
     const maxW = Math.max(...L.ps.map(p => p.lw || 0)); for (const p of L.ps) if (p.kind === 'wall' && (p.lw || 0) < maxW - 0.1) p.kind = 'glass';
+    // a short block whose long sides are drawn lighter than the walls is a window frame between two jambs
+    for (const p of L.ps) { if (p.kind === 'glass' || p.b - p.a < 0.4 || p.b - p.a > 3.5) continue; const f = (raw[L.deg] || []).filter(r => Math.abs(r.a - p.a) < 0.04 && Math.abs(r.b - p.b) < 0.04 && Math.abs(r.v - p.v) < p.t / 2 + 0.03); if (f.length > 1 && f.every(r => r.w < maxW * 0.75) && new Set(f.map(r => Math.round(r.v * 25))).size > 1) { p.kind = 'glass'; p.sure = true } }
+    // frames with no block behind them yet: both faces lighter than the wall, with the same start and end, butting on a wall end
+    { const sol = L.ps.filter(p => p.kind !== 'glass'); if (sol.length) { const T = sol.reduce((m, p) => Math.max(m, p.b - p.a) === m ? m : p.b - p.a, 0), t0 = sol.find(p => p.b - p.a === T)?.t || 0.15, v0 = sol.find(p => p.b - p.a === T)?.v ?? L.v, fr = new Map(); for (const r of raw[L.deg] || []) { const l = r.b - r.a; if (l < 0.4 || l > 3.5 || !(r.w < maxW * 0.75) || Math.abs(Math.abs(r.v - v0) - t0 / 2) > 0.035) continue; const k = Math.round(r.a * 40) + ',' + Math.round(r.b * 40), f = fr.get(k) || fr.set(k, { a: r.a, b: r.b, s: new Set() }).get(k); f.s.add(Math.sign(r.v - v0)) }
+      const pd = (L.deg + 90) % 180, pq = pd * Math.PI / 180, jamb = u => { const Q = pt(L.deg, u, v0), P = line({ x0: Q.x, z0: Q.z, x1: Q.x + Math.cos(pq), z1: Q.z + Math.sin(pq) }); return (raw[pd] || []).some(r => Math.abs(r.v - P.v) < 0.03 && Math.abs(r.b - r.a - t0) < 0.05 && Math.abs((r.a + r.b) / 2 - P.a) < 0.06) }, real = [...fr.values()].filter(f => f.s.size > 1 && jamb(f.a) && jamb(f.b)); for (const p of L.ps) if (p.kind === 'glass' && real.some(f => Math.abs(f.a - p.a) < 0.05 && Math.abs(f.b - p.b) < 0.05)) p.sure = true;
+      const fs = real.filter(f => !L.ps.some(p => p.kind === 'glass' && p.a < f.b - 0.1 && p.b > f.a + 0.1) && !sol.some(p => p.a < f.b - 0.1 && p.b > f.a + 0.1)), ok = new Set(); for (let n = 0; n < 4; n++) for (const f of fs) if (!ok.has(f) && (sol.some(p => Math.abs(p.b - f.a) < 0.1 || Math.abs(p.a - f.b) < 0.1) || [...ok].some(q => Math.abs(q.b - f.a) < 0.06 || Math.abs(q.a - f.b) < 0.06))) ok.add(f);
+      for (const f of ok) L.ps.push({ deg: L.deg, v: v0, a: f.a, b: f.b, t: t0, kind: 'glass', sure: true, lw: maxW * 0.5 }) } }
     if (L.ps.every(p => p.thin)) { if (!L.ps.some(p => tagAt(pt(L.deg, (p.a + p.b) / 2, L.v), 2.5)?.k === 'W')) continue; for (const p of L.ps) p.kind = 'glass' }
     const wallPs = L.ps.filter(p => p.kind !== 'glass'); if (!wallPs.length) { const anyW = L.ps.some(p => tagAt(pt(L.deg, (p.a + p.b) / 2, L.v), 1.3)?.k === 'W'); if (!anyW) continue }
     const v = (wallPs.length ? wallPs : L.ps).reduce((s, p) => s + p.v * (p.b - p.a), 0) / (wallPs.length ? wallPs : L.ps).reduce((s, p) => s + (p.b - p.a), 0);
     const tl = {}; for (const p of wallPs) { const k = Math.round(p.t * 100); tl[k] = (tl[k] || 0) + (p.b - p.a) } const tk = Object.entries(tl).sort((a, b) => b[1] - a[1])[0]; const t = tk ? +tk[0] / 100 : 0.15;
     const lo = opens.filter(o => o.deg === L.deg && Math.abs(o.v - L.v) < 0.2);
-    const iv = L.ps.map(p => ({ a: p.a, b: p.b, glass: p.kind === 'glass' })).sort((a, b) => a.a - b.a);
+    const iv = L.ps.map(p => ({ a: p.a, b: p.b, glass: p.kind === 'glass', sure: p.sure })).sort((a, b) => a.a - b.a);
+    // a window's frame: lines on two or more faces that start and stop exactly where the wall does
+    const framed = (a, b) => { const o = new Set(); for (const r of raw[L.deg] || []) if (Math.abs(r.a - a) < 0.035 && Math.abs(r.b - b) < 0.035 && Math.abs(r.v - v) < t / 2 + 0.04) o.add(Math.round(r.v * 25)); return o.size > 1 };
     // chains: keep joining while the gap is small or is a recognised opening
     let ch = null; const chains = [];
     for (const x of iv) {
-      if (ch && (x.a - ch.b <= 0.7 || lo.some(o => o.a <= ch.b + 0.15 && o.b >= x.a - 0.15) || (x.a - ch.b <= 3.2 && tagAt(pt(L.deg, (ch.b + x.a) / 2, v), 1.4)) || (swings && x.a - ch.b < 2.4 && swingOf(swings, L.deg, v, ch.b, x.a).sw))) { ch.b = Math.max(ch.b, x.b); ch.iv.push(x) }
+      if (ch && (x.a - ch.b <= 0.7 || (x.a - ch.b < 4 && framed(ch.b, x.a)) || lo.some(o => o.a <= ch.b + 0.15 && o.b >= x.a - 0.15) || (x.a - ch.b <= 3.2 && tagAt(pt(L.deg, (ch.b + x.a) / 2, v), 1.4)) || (swings && x.a - ch.b < 2.4 && swingOf(swings, L.deg, v, ch.b, x.a).sw))) { ch.b = Math.max(ch.b, x.b); ch.iv.push(x) }
       else { ch = { a: x.a, b: x.b, iv: [x] }; chains.push(ch) }
     }
     // a longer gap along the same wall where lines are still drawn on the wall's faces (fittings against it, a wall drawn
@@ -220,20 +238,20 @@ function assemble(ps, opens, tags, raw = {}, swings = null) {
       // window runs hanging past the last solid piece are leader or extension lines unless a window tag sits beside them
       const sol = c.iv.filter(x => !x.glass);
       if (sol.length) { const sa = Math.min(...sol.map(x => x.a)), sb = Math.max(...sol.map(x => x.b));
-        c.iv = c.iv.filter(x => !x.glass || (x.b > sa + 0.05 && x.a < sb - 0.05) || tagAt(pt(L.deg, (x.a + x.b) / 2, v), 1.5)?.k === 'W');
+        c.iv = c.iv.filter(x => !x.glass || (x.sure && x.b > sa - 0.06 && x.a < sb + 0.06) || (x.b > sa + 0.05 && x.a < sb - 0.05) || tagAt(pt(L.deg, (x.a + x.b) / 2, v), 1.5)?.k === 'W');
         c.a = Math.min(...c.iv.map(x => x.a)); c.b = Math.max(...c.iv.map(x => x.b)) }
       if (c.b - c.a < 0.6) continue;
       if (!c.iv.some(x => !x.glass) && !c.iv.some(x => tagAt(pt(L.deg, (x.a + x.b) / 2, v), 1.3))) continue;
       const ops = [], pieces0 = (a, b) => { const c = new Map(); for (const r of raw[L.deg] || []) if (Math.abs(r.v - v) < t / 2 + 0.03 && r.a > a - 0.1 && r.b < b + 0.1 && r.b - r.a > 0.3 && r.b - r.a < (b - a) * 0.6) { const k = r.a.toFixed(2) + '|' + r.b.toFixed(2); (c.get(k) || c.set(k, new Set()).get(k)).add(Math.round(r.v * 50)) } return [...c.values()].filter(q => q.size > 2).length > 1 };
       // windows: glazing runs (mullion breaks under 0.3 m joined)
       const gl = c.iv.filter(x => x.glass).sort((a, b) => a.a - b.a), gm = [];
-      for (const g of gl) { const l = gm[gm.length - 1]; if (l && g.a - l.b < 0.3) { l.b = Math.max(l.b, g.b); l.sure ||= g.sure } else gm.push({ a: g.a, b: g.b, sure: g.sure }) }
+      for (const g of gl) { const l = gm[gm.length - 1]; if (l && g.a - l.b < 0.3 && !(g.sure && l.sure && g.a - l.b > -0.04)) { l.b = Math.max(l.b, g.b); l.sure ||= g.sure } else gm.push({ a: g.a, b: g.b, sure: g.sure }) }
       for (const g of gm) if (g.b - g.a >= 0.4) ops.push({ kind: 'window', a: g.a, b: g.b, src: g.sure ? 'glass' : 'glazing' });
       // gaps between pieces: doors and windows
       const solid = c.iv.slice().sort((a, b) => a.a - b.a); let reach = solid[0].b;
-      for (let i = 1; i < solid.length; i++) { const x = solid[i]; if (x.a - reach >= 0.55 && !ops.some(o => o.a < x.a && o.b > reach)) { const P = pt(L.deg, (reach + x.a) / 2, v), tg = tagAt(P), d = lo.find(o => o.a <= reach + 0.15 && o.b >= x.a - 0.15), seen = doorsIn(reach, x.a) ? 'door' : !tg && through(reach, x.a) ? 'window' : null; ops.push({ kind: seen === 'door' ? 'door' : tg ? (tg.k === 'D' ? 'door' : 'window') : seen ? seen : d ? d.kind : (x.a - reach <= 1.3 ? 'door' : 'window'), a: reach, b: x.a, src: tg ? 'tag' : 'gap' }) } reach = Math.max(reach, x.b) }
+      for (let i = 1; i < solid.length; i++) { const x = solid[i]; if (x.a - reach >= 0.55 && !ops.some(o => o.a < x.a && o.b > reach)) { const P = pt(L.deg, (reach + x.a) / 2, v), tg = tagAt(P), d = lo.find(o => o.a <= reach + 0.15 && o.b >= x.a - 0.15), seen = doorsIn(reach, x.a) ? 'door' : framed(reach, x.a) && x.a - reach < 4 && tg?.k !== 'D' ? 'window' : !tg && through(reach, x.a) ? 'window' : null; ops.push({ kind: seen === 'door' ? 'door' : tg ? (tg.k === 'D' ? 'door' : 'window') : seen ? seen : d ? d.kind : (x.a - reach <= 1.3 ? 'door' : 'window'), a: reach, b: x.a, src: tg ? 'tag' : 'gap', lit: framed(reach, x.a) }) } reach = Math.max(reach, x.b) }
       // a short unmarked run of thin lines is an open door leaf or a fitting, not a window
-      for (let i = ops.length - 1; i >= 0; i--) if (ops[i].src === 'glazing' && ops[i].b - ops[i].a < 1.1 && !markAt(pt(L.deg, (ops[i].a + ops[i].b) / 2, v), 'W')) ops.splice(i, 1);
+      for (let i = ops.length - 1; i >= 0; i--) { const o = ops[i]; if (o.src !== 'glazing' || o.b - o.a >= 1.1 || markAt(pt(L.deg, (o.a + o.b) / 2, v), 'W')) continue; const w = c.iv.filter(x => !x.glass); if (!(o.b - o.a < 0.95 && w.some(x => Math.abs(x.b - o.a) < 0.09) && w.some(x => Math.abs(x.a - o.b) < 0.09) && through(o.a, o.b))) ops.splice(i, 1) }
       // a window mark beside an unbroken wall with glass lines drawn inside it: a window above the height the plan is cut at
       for (const g of tags) { if (g.k !== 'W') continue; const q = line({ x0: g.x, z0: g.z, x1: g.x + Math.cos(L.deg * Math.PI / 180), z1: g.z + Math.sin(L.deg * Math.PI / 180) }), u = Math.min(q.a, q.b), off = Math.abs(q.v - v); if (off > 1.3 || off < t / 2 || u < c.a || u > c.b || ops.some(o => o.a < u + 0.5 && o.b > u - 0.5)) continue;
         // a pane is three or more lines of the same length side by side; a dashed grid line is not
@@ -247,7 +265,7 @@ function assemble(ps, opens, tags, raw = {}, swings = null) {
       for (const o of ops) if (o.kind === 'window' && o.src !== 'tag' && doorsIn(o.a, o.b)) o.kind = 'door';
       for (const o of ops.slice()) if (o.kind === 'door' && o.b - o.a > 1.55) { const d = doorsIn(o.a, o.b); if (d?.pair) ops.splice(ops.indexOf(o), 1, { ...o, b: o.a + d.pair, sg: d.p }, { ...o, a: o.b - d.pair, sg: d.q }); else if (d?.n === 2) o.sg = { hs: 'a', sw: d.sw } }
       const A = pt(L.deg, c.a, v), B = pt(L.deg, c.b, v);
-      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src, ...(o.kind === 'door' && swings ? { ...(o.sg || swingOf(swings, L.deg, v, o.a, o.b)), ...(o.b - o.a > 1.55 ? { two: [0.82, 0.9, 0.98, 1.05].map(w => [swingOf(swings, L.deg, v, o.a, o.a + w), swingOf(swings, L.deg, v, o.b - w, o.b)]).sort((p, q) => (q[0].sw ? 1 : 0) + (q[1].sw ? 1 : 0) - (p[0].sw ? 1 : 0) - (p[1].sw ? 1 : 0))[0] } : {}) } : {}), tag: markAt(pt(L.deg, (o.a + o.b) / 2, v), o.kind === 'door' ? 'D' : 'W') })), deg: L.deg });
+      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src, lit: o.lit, ...(o.kind === 'door' && swings ? { ...(o.sg || swingOf(swings, L.deg, v, o.a, o.b)), ...(o.b - o.a > 1.55 ? { two: [0.82, 0.9, 0.98, 1.05].map(w => [swingOf(swings, L.deg, v, o.a, o.a + w), swingOf(swings, L.deg, v, o.b - w, o.b)]).sort((p, q) => (q[0].sw ? 1 : 0) + (q[1].sw ? 1 : 0) - (p[0].sw ? 1 : 0) - (p[1].sw ? 1 : 0))[0] } : {}) } : {}), tag: markAt(pt(L.deg, (o.a + o.b) / 2, v), o.kind === 'door' ? 'D' : 'W') })), deg: L.deg });
     }
   }
   // a short piece running right alongside a longer wall is part of that wall's drawing (a pier, a frame): drop it
@@ -258,8 +276,38 @@ function assemble(ps, opens, tags, raw = {}, swings = null) {
   const stops = (x, y, ux, uy, t, ext) => { const deg = Math.round((Math.atan2(uy, ux) * 180 / Math.PI + 360) % 180) % 180, L0 = line({ x0: x, z0: y, x1: x + ux, z1: y + uy }), u = L0.a === line({ x0: x, z0: y, x1: x, z1: y }).a ? L0.a : L0.b, fw = L0.a === u ? 1 : -1, lo = fw > 0 ? u + 0.06 : u - ext + 0.06, hi = fw > 0 ? u + ext - 0.06 : u - 0.06; let c = 0, e = lo; for (const r of (raw[L0.deg] || []).filter(r => Math.abs(r.v - L0.v) < t / 2 + 0.04 && r.b > lo && r.a < hi).sort((p, q) => p.a - q.a)) { const b = Math.min(r.b, hi); if (b > e) { c += b - Math.max(r.a, e); e = b } } if (c > 0.5 * (hi - lo)) return false;
     const pd = (L0.deg + 90) % 180, P = line({ x0: x, z0: y, x1: x + Math.cos(pd * Math.PI / 180), z1: y + Math.sin(pd * Math.PI / 180) }), pu = P.a; return (raw[pd] || []).some(r => Math.abs(r.v - P.v) < 0.05 && r.b - r.a > t * 0.7 && r.b - r.a < t + 0.3 && r.a < pu + 0.06 && r.b > pu - 0.06) };
   heal(walls, tagAt, stops);
+  settleDoors(walls, swings?.leaves || [], tags, raw);
   let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9, len = 0; for (const w of walls) { x0 = Math.min(x0, w.x1, w.x2); x1 = Math.max(x1, w.x1, w.x2); z0 = Math.min(z0, w.y1, w.y2); z1 = Math.max(z1, w.y1, w.y2); len += Math.hypot(w.x2 - w.x1, w.y2 - w.y1) }
   return { walls, bbox: { x0, z0, x1, z1 }, len };
+}
+
+// every door leaf drawn open is one door: its hinge, width and the way it closes are all there. Use that to put the doors right:
+// the width of a door that swallowed a column, a door nobody found, and a gap with no leaf that is only a way through.
+function settleDoors(walls, all, tags, raw) {
+  const U = w => { const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1e-9; return { L, x: (w.x2 - w.x1) / L, y: (w.y2 - w.y1) / L } }, doorsOf = () => walls.flatMap(w => w.openings.filter(o => o.kind === 'door').map(o => ({ w, o })));
+  const bx = { x0: Math.min(...walls.map(w => Math.min(w.x1, w.x2))) - 1, x1: Math.max(...walls.map(w => Math.max(w.x1, w.x2))) + 1, z0: Math.min(...walls.map(w => Math.min(w.y1, w.y2))) - 1, z1: Math.max(...walls.map(w => Math.max(w.y1, w.y2))) + 1 };
+  const leaves = all.filter(l => l.H.x > bx.x0 && l.H.x < bx.x1 && l.H.z > bx.z0 && l.H.z < bx.z1).map(l => ({ ...l, m: { x: l.H.x + l.n.x * l.w / 2, z: l.H.z + l.n.z * l.w / 2 } }));
+  const sit = (w, l) => { const u = U(w); if (Math.abs(u.x * l.n.z - u.y * l.n.x) > 0.12) return null; const off = Math.abs(-(l.m.x - w.x1) * u.y + (l.m.z - w.y1) * u.x); return { u, off, at: (l.m.x - w.x1) * u.x + (l.m.z - w.y1) * u.y } };
+  const turn = (w, o, l) => { const u = U(w), h = (l.H.x - w.x1) * u.x + (l.H.z - w.y1) * u.y; o.hs = h < o.off ? 'a' : 'b'; o.sw = -l.d.x * u.y + l.d.z * u.x > 0 ? 1 : -1 };
+  const taken = new Map();
+  for (const l of leaves) { let b = null; for (const { w, o } of doorsOf()) { const q = sit(w, l); if (!q || q.off > 0.3) continue; const lap = Math.min(q.at + l.w / 2, o.off + o.w / 2) - Math.max(q.at - l.w / 2, o.off - o.w / 2); if (lap > l.w * 0.5 && (!b || lap > b.lap)) b = { lap, w, o, at: q.at } } if (b) { l.o = b.o; l.w0 = b.w; l.at = b.at; (taken.get(b.o) || taken.set(b.o, []).get(b.o)).push(l) } }
+  for (const [o, ls] of taken) if (ls.length === 1) { const l = ls[0]; if (o.w > l.w + 0.22 && !(o.w > 1.5 && o.w < l.w * 2.3)) { o.w = l.w + 0.04; o.off = l.at; delete o.two } if (o.w < 1.5) turn(l.w0, o, l) }
+  globalThis.DBG?.push(...leaves);
+  // doors nobody found
+  const free = l => { const t = tags.filter(t => t.k === 'D').map(t => ({ t, d: Math.hypot(t.x - l.m.x, t.z - l.m.z) })).sort((p, q) => p.d - q.d)[0]; return t && t.d < 1.4 ? t.t : null };
+  const cross = (P, n, reach, t) => { let b = null; for (const w of walls) { const u = U(w), den = n.x * u.y - n.z * u.x; if (Math.abs(den) < 0.7) continue; const s = ((w.x1 - P.x) * u.y - (w.y1 - P.z) * u.x) / den, k = ((w.x1 - P.x) * n.z - (w.y1 - P.z) * n.x) / den; if (s > -0.2 && s < reach && k > -0.25 && k < u.L + 0.25 && (!b || s < b)) b = s } return b };
+  for (const l of leaves) { if (l.o) continue; const tg = free(l); const own = walls.map(w => ({ w, q: sit(w, l) })).filter(c => c.q && c.q.off < 0.28), put = (w, at) => { const o = { kind: 'door', off: at, w: l.w + 0.04, src: 'leaf', ...(tg ? { tag: tg.s } : {}) }; w.openings.push(o); w.openings.sort((p, q) => p.off - q.off); turn(w, o, l); l.o = o; taken.set(o, [l]) };
+    const inW = own.find(c => c.q.at - l.w / 2 > -0.05 && c.q.at + l.w / 2 < c.q.u.L + 0.05); if (inW) { if (!inW.w.openings.some(o => Math.abs(o.off - inW.q.at) < (o.w + l.w) / 2 - 0.15)) put(inW.w, inW.q.at); continue }
+    const end = own.map(c => { const a = c.q.at - l.w / 2 - c.q.u.L, b = -(c.q.at + l.w / 2); return { ...c, e: Math.abs(a) < 0.5 ? 2 : Math.abs(b) < 0.5 ? 1 : 0 } }).find(c => c.e);
+    if (end) { const { w, q, e } = end, n = e === 2 ? { x: q.u.x, z: q.u.y } : { x: -q.u.x, z: -q.u.y }, J = { x: w.x1 + q.u.x * (q.at + (e === 2 ? 1 : -1) * l.w / 2), z: w.y1 + q.u.y * (q.at + (e === 2 ? 1 : -1) * l.w / 2) }, c = cross(J, n, 0.6), k = c == null ? 0.05 : Math.max(0.02, c), X = { x: J.x + n.x * k, z: J.z + n.z * k }; if (e === 2) { w.x2 = X.x; w.y2 = X.z; put(w, q.at) } else { const g = Math.hypot(w.x1 - X.x, w.y1 - X.z); w.x1 = X.x; w.y1 = X.z; for (const o of w.openings) o.off += g; put(w, q.at + g) } continue }
+    const t = 0.1, C = { x: l.H.x - l.d.x * t / 2, z: l.H.z - l.d.z * t / 2 }, E = { x: C.x + l.n.x * l.w, z: C.z + l.n.z * l.w }, a = cross(C, { x: -l.n.x, z: -l.n.z }, 0.7), b = cross(E, l.n, 0.9); if (a == null && b == null || !tg && (a == null || b == null)) continue; const ka = a ?? 0.05, kb = b ?? 0.05, w = { x1: C.x - l.n.x * ka, y1: C.z - l.n.z * ka, x2: E.x + l.n.x * kb, y2: E.z + l.n.z * kb, t, openings: [], deg: 0 }; walls.push(w); put(w, ka + l.w / 2) }
+  // where doors are drawn with leaves, a gap without one is a way through: no door, no wall over it
+  const ds = doorsOf(), shown = ds.filter(({ o }) => o.sw || taken.has(o)).length; if (leaves.length > 3 && shown > ds.length * 0.6) for (const { w, o } of ds) { if (o.sw || o.two?.some(q => q.sw) || taken.has(o) || o.w > 2.5) continue; const u = U(w), a = o.off - o.w / 2, b = o.off + o.w / 2; w.openings.splice(w.openings.indexOf(o), 1);
+    const rest = { ...w, x1: w.x1 + u.x * b, y1: w.y1 + u.y * b, openings: w.openings.filter(q => q.off > b).map(q => ({ ...q, off: q.off - b })) }; w.openings = w.openings.filter(q => q.off < a); w.x2 = w.x1 + u.x * a; w.y2 = w.y1 + u.y * a; if (u.L - b > 0.12) walls.push(rest); if (a < 0.12) walls.splice(walls.indexOf(w), 1) }
+  // each mark belongs to one opening, the nearest; an opening left without one keeps a neighbour's only as a hint
+  const ops = walls.flatMap(w => { const u = U(w); return w.openings.map(o => ({ o, w, x: w.x1 + u.x * o.off, z: w.y1 + u.y * o.off })) }), pr = []; for (const t of tags) for (const q of ops) if ((t.k === 'D') === (q.o.kind === 'door')) { const d = Math.hypot(t.x - q.x, t.z - q.z); if (d < 2.6) pr.push({ t, q, d }) } pr.sort((a, b) => a.d - b.d); const dt = new Set(), dq = new Set(); for (const { t, q } of pr) if (!dt.has(t) && !dq.has(q)) { dt.add(t); dq.add(q); q.o.tag = t.s; q.o.own = true }
+  // a sliver of window with no mark of its own and no glass is where a column breaks the wall lines
+  for (const q of ops) if (q.o.kind === 'window' && !q.o.own && !q.o.lit && q.o.w < 0.7 && /gap|tag/.test(q.o.src || '')) q.w.openings.splice(q.w.openings.indexOf(q.o), 1);
 }
 
 // join the walls: bring each wall end that stops short of (or runs past) a crossing wall onto that wall's centre line,
@@ -323,7 +371,7 @@ function place(plans) {
         if (e < bestT.e * 0.6) {
           for (const w of b.walls) { w.x1 *= k; w.y1 *= k; w.x2 *= k; w.y2 *= k; w.t = Math.max(0.1, Math.min(0.35, w.t * k)); for (const o of w.openings) { o.off *= k; o.w *= k } }
           for (const l of b.labels) { l.x *= k; l.z *= k }
-          b.bbox = { x0: b.bbox.x0 * k, z0: b.bbox.z0 * k, x1: b.bbox.x1 * k, z1: b.bbox.z1 * k }; b.len *= k; b.mpu *= k; b.ratio = Math.round(b.ratio * k); b.scaleFrom = 'matching the overall plan';
+          b.bbox = { x0: b.bbox.x0 * k, z0: b.bbox.z0 * k, x1: b.bbox.x1 * k, z1: b.bbox.z1 * k }; b.len *= k; b.mpu *= k; b.ratio = Math.round(b.ratio * k); b.scaleFrom = 'matching the overall plan'; if (s._data) try { b.fix = fittings(s._data, s.items, b, s.wallW || 1) } catch (e) { /* none */ }
           bestT.dx = cm.x - cl.x * k; bestT.dz = cm.z - cl.z * k; bestT.e = e;
         }
       }
@@ -393,9 +441,10 @@ export function toProject(chosen, opts = {}) {
       const A = T(w.x1, w.y1), B = T(w.x2, w.y2), id = 'W' + Math.random().toString(36).slice(2, 9);
       out.walls.push({ id, x1: r3(A.x), y1: r3(A.z), x2: r3(B.x), y2: r3(B.z), t: r3(w.t), ...(b.floor ? { floor: b.floor } : {}), ...(w.foot != null ? { foot: w.foot } : {}) });
       const L = Math.hypot(B.x - A.x, B.z - A.z);
-      for (const o of w.openings.flatMap(o => splitPair(o, opts.fused?.sizes))) { const S = opts.fused?.sizes?.[o.tag], sw = S && S.w > 0.4 && Math.abs(S.w - o.w) < 0.4 ? S.w : o.w, width = Math.min(sw, L - 0.1), off = Math.max(width / 2 + 0.05, Math.min(L - width / 2 - 0.05, o.off)); if (width < 0.4) continue;
-        const mk = { ...(o.tag ? { mark: o.tag } : {}), ...(o.kind === 'door' && o.sw ? { hs: o.hs, sw: o.sw } : {}), ...(o.kind === 'door' && !o.sw && width > 2.5 ? { roll: true } : {}) }; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: S?.h || 1.2, sill: S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk, ...(S?.louv ? { louv: true } : {}) }) }
+      for (const o of w.openings.flatMap(o => { const Z = opts.fused?.sizes?.[o.tag]; if (o.own === false || (o.own == null && o.tag && Z && Math.abs(Z.w - o.w) > 0.2)) o = { ...o, tag: undefined }; const n = Z && o.kind === 'window' ? Math.round(o.w / Z.w) : 1; return n > 1 && n < 6 && Math.abs(o.w - n * Z.w) < 0.12 * n ? Array.from({ length: n }, (_, i) => ({ ...o, w: o.w / n, off: o.off + (i - (n - 1) / 2) * o.w / n })) : [o] }).flatMap(o => splitPair(o, opts.fused?.sizes))) { const S = opts.fused?.sizes?.[o.tag], sw = S && S.w > 0.4 && Math.abs(S.w - o.w) < 0.4 ? S.w : o.w, width = Math.min(sw, L - 0.1), off = Math.max(width / 2 + 0.05, Math.min(L - width / 2 - 0.05, o.off)); if (width < 0.4) continue;
+        const mk = { ...(o.tag ? { mark: o.tag } : {}), ...(o.kind === 'door' && o.sw ? { hs: o.hs, sw: o.sw } : {}), ...(o.kind === 'door' && !o.sw && width > 2.5 ? { roll: true } : {}) }; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: o.seen?.h || S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: o.seen?.h || S?.h || 1.2, sill: o.seen ? o.seen.sill : S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk, ...(o.seen ? o.seen.louv : S?.louv) ? { louv: true } : {} }) }
     }
+    for (const q of b.fix || []) { const Q = T(q.x, q.y); (out.fix ||= []).push({ ...q, x: r3(Q.x), y: r3(Q.z), r: (q.r + Math.round((b.place?.rot || 0) / 90) + 8) % 4, ...(b.floor ? { floor: b.floor } : {}) }) }
     const own = b.labels.find(l => l.s === b.name), C = own ? T(own.x, own.z) : T((b.bbox.x0 + b.bbox.x1) / 2, (b.bbox.z0 + b.bbox.z1) / 2); out.labels.push({ s: b.name, x: r3(C.x), y: r3(C.z), h: 0.6, ...(b.floor ? { floor: b.floor } : {}) });
     for (const l of b.labels) { if (l.s === b.name || l.rot || !/^[A-Z][A-Z .&'\/-]{2,}[A-Z0-9.]?( ?\d{1,2})?$/.test(l.s) || /^(RAMP|BLOCK|UP|DOWN|FRZ|GFI|TYP|WHITE|BOARD|PIN|WALL|COUNTER|SKIRTING|FLOOR|TILE|TILED|COLOR|COLOUR)\b/.test(l.s) || /\b(TO|WITH|AS|BE|OR|BY|TILE|THE)\b/.test(l.s)) continue; if (l.x < b.bbox.x0 || l.x > b.bbox.x1 || l.z < b.bbox.z0 || l.z > b.bbox.z1) continue; const Q = T(l.x, l.z); out.labels.push({ s: l.s, x: r3(Q.x), y: r3(Q.z), h: r3(Math.max(0.22, Math.min(0.42, l.h))), room: true, ...(b.floor ? { floor: b.floor } : {}) }) }
     // where the corner of this drawing's piece of sheet lands, so the drawing can lie faintly under the walls
@@ -405,12 +454,12 @@ export function toProject(chosen, opts = {}) {
   const fu = opts.fused;
   if (fu) { const inB = (b, x, z) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), q = T(b.bbox.x1, b.bbox.z1); return x > Math.min(p.x, q.x) - 0.8 && x < Math.max(p.x, q.x) + 0.8 && z > Math.min(p.z, q.z) - 0.8 && z < Math.max(p.z, q.z) + 0.8 };
     const drawn = out.columns || []; out.columns = fu.columns.filter(c => chosen.some(({ b }) => inB(b, c.x, c.z))).map(c => ({ x: r3(c.x), y: r3(c.z), s: c.s })); for (const c of drawn) if (!out.columns.some(o => (o.floor || 0) === c.floor && Math.hypot(o.x - c.x, o.y - c.y) < 0.6)) out.columns.push(c);
-    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails;
+    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails; out.railing = fu.railing || null; out.ceiling = fu.ceiling || null;
     out.beams = whole ? fu.beams || [] : []; out.gbeams = (fu.gbeams || []).filter(g => chosen.some(({ b }) => inB(b, (g.p[0] + g.q[0]) / 2, (g.p[1] + g.q[1]) / 2)));
     // outside ramps run from the ground up to the corridor, or to room level at an entrance; the entrance handrail stops either side
     out.cuts = whole ? fu.cuts || [] : [];
     out.ramps = []; out.erails = []; for (const r of whole ? fu.ramps || [] : []) { const f = r.d === 'V' && out.foyers.find(f => r.a > f.x0 - 0.5 && r.b < f.x1 + 0.5 && Math.abs(r.edge - f.z1) < 0.6), e = f ? f.z1 : r.edge, P2 = (u, v) => (r.d === 'H' ? [u, v] : [v, u]).map(r3);
-      out.ramps.push({ pts: [P2(r.far, r.a), P2(r.far, r.b), P2(e, r.b), P2(e, r.a)], w: r3(r.b - r.a), entrance: !!f }); if (f && fu.rails) for (const [m, n] of [[f.x0, r.a], [r.b, f.x1]]) if (n - m > 0.3) out.erails.push([[r3(m), r3(f.z1 - 0.05)], [r3(n), r3(f.z1 - 0.05)]]) } }
+      out.ramps.push({ pts: [P2(r.far, r.a), P2(r.far, r.b), P2(e, r.b), P2(e, r.a)], w: r3(r.b - r.a), entrance: !!f }); if (f && fu.rails && !fu.railing) for (const [m, n] of [[f.x0, r.a], [r.b, f.x1]]) if (n - m > 0.3) out.erails.push([[r3(m), r3(f.z1 - 0.05)], [r3(n), r3(f.z1 - 0.05)]]) } }
   // the open areas, and the walkway between each and the walls around it
   out.areas = [];
   for (const A of opts.areas || []) { const R = A.rect, side = (axisH, v, lo, hi, dir) => { let best = null;

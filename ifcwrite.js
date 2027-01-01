@@ -70,6 +70,9 @@ export function writeIFC(P) {
       const cpl = place(stPl, c.x, -c.y, 0);
       inside.push(put(`IFCCOLUMN(${guid()},${oh},${str('Column ' + Math.round(c.s * 1000) + ' x ' + Math.round(c.s * 1000))},$,$,${cpl},${shape([box(c.s, c.s, lv.height, 0, 0, 0)])},$,.COLUMN.)`));
     }
+    // fittings as plain boxes of the right size, in the right place
+    for (const q of (P.fix || []).filter(q => q.lv === lv.id && q.k !== 'step')) { const t = q.r % 2 ? [q.w, q.d] : [q.d, q.w], on = q.k === 'board', nm = { wc: 'Toilet', basin: 'Basin', counter: 'Counter', trough: 'Wash trough', urinal: 'Urinal', fridge: 'Freezer', board: 'White board', table: 'Table' }[q.k] || 'Fitting', sh = shape([on ? box(q.r % 2 ? q.w : 0.05, q.r % 2 ? 0.05 : q.w, 1.2, (q.r === 0 ? -1 : q.r === 2 ? 1 : 0) * (q.d - 0.05) / 2, (q.r === 1 ? 1 : q.r === 3 ? -1 : 0) * (q.d - 0.05) / 2, 0) : box(t[0], t[1], q.h, 0, 0, 0)]);
+      inside.push(put(`IFCFURNISHINGELEMENT(${guid()},${oh},${str(nm)},$,$,${place(stPl, q.x, -q.y, on ? 0.9 : 0)},${sh},$)`)) }
     // paving (open concrete areas) and ramps; plan y runs down the screen, IFC y runs north
     const poly = ps => put(`IFCPOLYLINE((${[...ps, ps[0]].map(p => pt(p[0], -p[1])).join(',')}))`);
     for (const a of (P.pave || []).filter(a => a.lv === lv.id)) { const t2 = a.t ?? 0.15;
@@ -78,7 +81,7 @@ export function writeIFC(P) {
       if (a.kind === 'rail' || (a.kind === 'roof' && a.up > 0.02)) { // straight bars: handrails, or the roof's upstand
         const rings = a.kind === 'rail' ? [a.pts] : [a.pts, a.hole].filter(Boolean), sols = [];
         for (const r of rings) for (let i = 0; i < (a.kind === 'rail' ? 1 : r.length); i++) { const p = r[i], q = r[(i + 1) % r.length], len = Math.hypot(q[0] - p[0], q[1] - p[1]); if (len < 0.01) continue; const ux = (q[0] - p[0]) / len, uy = -(q[1] - p[1]) / len;
-          const bars = a.kind === 'rail' ? [1 / 3, 2 / 3, 1].map(k => [a.base + a.h * k - 0.04, 0.04, 0.04]) : [[a.base + t2, a.up, 0.15]];
+          const bars = a.kind === 'rail' ? Array.from({ length: a.bars || 3 }, (_, i) => (i + 1) / (a.bars || 3)).map(k => [a.base + a.h * k - 0.04, 0.04, 0.04]) : [[a.base + t2, a.up, 0.15]];
           for (const [z, h, w] of bars) { const pr = put(`IFCRECTANGLEPROFILEDEF(.AREA.,$,${put(`IFCAXIS2PLACEMENT2D(${pt(len / 2, 0)},$)`)},${f(len)},${f(w)})`); sols.push(put(`IFCEXTRUDEDAREASOLID(${pr},${put(`IFCAXIS2PLACEMENT3D(${pt(p[0], -p[1], z)},${Z},${dir(ux, uy, 0)})`)},${Z},${f(h)})`)) } }
         inside.push(put(a.kind === 'rail' ? `IFCRAILING(${guid()},${oh},${str('Handrail')},$,$,${place(stPl, 0, 0, 0)},${shape(sols)},$,.HANDRAIL.)` : `IFCWALL(${guid()},${oh},${str('Roof upstand')},$,$,${place(stPl, 0, 0, 0)},${shape(sols)},$,.PARAPET.)`)); if (a.kind === 'rail') continue }
       if (a.kind === 'ramp') {
