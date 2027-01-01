@@ -61,7 +61,7 @@ export function writeIFC(P) {
         put(`IFCRELVOIDSELEMENT(${guid()},${oh},$,$,${wall},${op})`);
         const fpl = place(opl, 0, 0, 0);
         const fill = o.kind === 'door'
-          ? put(`IFCDOOR(${guid()},${oh},${str('Door ' + Math.round(o.w * 1000) + ' x ' + Math.round(o.h * 1000))},$,$,${fpl},${shape([box(o.w, 0.05, hh, 0, 0, 0)])},$,${f(hh)},${f(o.w)},.DOOR.,.SINGLE_SWING_LEFT.,$)`)
+          ? put(`IFCDOOR(${guid()},${oh},${str('Door ' + Math.round(o.w * 1000) + ' x ' + Math.round(o.h * 1000))},$,$,${fpl},${shape([box(o.w, 0.05, hh, 0, 0, 0)])},$,${f(hh)},${f(o.w)},.DOOR.,${o.roll ? '.ROLLINGUP.' : o.w > 1.5 ? '.DOUBLE_DOOR_SINGLE_SWING.' : o.hs === 'b' ? '.SINGLE_SWING_RIGHT.' : '.SINGLE_SWING_LEFT.'},$)`)
           : put(`IFCWINDOW(${guid()},${oh},${str('Window ' + Math.round(o.w * 1000) + ' x ' + Math.round(o.h * 1000))},$,$,${fpl},${shape([box(o.w, 0.05, hh, 0, 0, 0)])},$,${f(hh)},${f(o.w)},.WINDOW.,.SINGLE_PANEL.,$)`);
         put(`IFCRELFILLSELEMENT(${guid()},${oh},$,$,${op},${fill})`); inside.push(fill);
       }
