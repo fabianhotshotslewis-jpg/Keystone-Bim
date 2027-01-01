@@ -2,8 +2,8 @@
 import { spaces, spaceAt, middle, inRing } from './plan.js';
 import { wallLen, openingsOf, slabFor, level } from './model.js';
 const D = Math.hypot, r3 = v => Math.round(v * 1000) / 1000;
-export const FLOORS = { '': 'None', tile: 'Ceramic tiles', tiles: 'Small tiles', timber: 'Timber boards', carpet: 'Carpet', terrazzo: 'Terrazzo', conc: 'Polished concrete' };
-export const FCOL = { tile: '#e6dfd0', tiles: '#dfe6e8', timber: '#a9773f', carpet: '#8f8a80', terrazzo: '#d5d1c6', conc: '#a9abaa' };
+export const FLOORS = { '': 'None', tile: 'Ceramic tiles', tiles: 'Small tiles', timber: 'Timber boards', carpet: 'Carpet', terrazzo: 'Terrazzo', conc: 'Polished concrete', big: 'Large porcelain tiles', marble: 'Marble', check: 'Black and white check', terra: 'Terracotta tiles', slate: 'Slate tiles', plank: 'Wood look tiles', mosaic: 'Mosaic' };
+export const FCOL = { tile: '#e6dfd0', tiles: '#dfe6e8', timber: '#a9773f', carpet: '#8f8a80', terrazzo: '#d5d1c6', conc: '#a9abaa', big: '#f2f0eb', marble: '#f3f2f0', check: '#f2f1ec', terra: '#b8623c', slate: '#6f767b', plank: '#b08a60', mosaic: '#8fb3bd' };
 export const ROOMS = { bed: ['Bedroom', 'timber'], bath: ['Bathroom', 'tiles'], kit: ['Kitchen', 'tile'], liv: ['Living room', 'tile'], din: ['Dining room', 'tile'], lau: ['Laundry', 'tiles'], hall: ['Passage', 'tile'], off: ['Study', 'timber'], gar: ['Carport or garage', 'conc'], ver: ['Veranda', 'tile'], oth: ['Other', 'tile'] };
 export const typeOf = s => { s = String(s || '').toLowerCase(); for (const [k, r] of [['bath', /bath|toilet|wc|shower|powder|washroom|ensuite|en suite/], ['bed', /bed|master|guest/], ['kit', /kitchen|pantry/], ['din', /dining/], ['liv', /living|lounge|family|sitting|drawing|hall ?room/], ['lau', /laundry|utility|wash/], ['off', /study|office|library/], ['gar', /garage|car ?port|store/], ['ver', /verandah?|porch|patio|balcony|deck/], ['hall', /hall|passage|corridor|foyer|entr|lobby/]]) if (r.test(s)) return k; return null };
 export const finishOf = d => { const t = d.rt || 'oth', fl = d.fl ?? ROOMS[t][1]; return { t, fl, c: d.fc || FCOL[fl] || '#cccccc', sk: d.sk ?? 0.1, co: d.co ?? 0 } };
@@ -15,9 +15,9 @@ export function sidesOf(P, lv, sp) {
     const S = { a, b, u, n, L, wall: on.some(w => !w.inv), sq: Math.abs(u[0]) < 0.01 || Math.abs(u[1]) < 0.01, doors: [], wins: [] };
     for (const w of on) if (!w.inv) { const l = wallLen(w) || 1; for (const o of openingsOf(P, w.id)) { const x = w.x1 + (w.x2 - w.x1) / l * o.off, y = w.y1 + (w.y2 - w.y1) / l * o.off, s = (x - a[0]) * u[0] + (y - a[1]) * u[1]; if (s + o.w / 2 > 0.02 && s - o.w / 2 < L - 0.02) (o.kind === 'door' || o.sill < 0.1 ? S.doors : S.wins).push({ s0: s - o.w / 2, s1: s + o.w / 2, sill: o.sill, o, w }) } }
     return S }).filter(Boolean) }
-const rOf = n => [[1, 0], [0, 1], [-1, 0], [0, -1]].findIndex(([x, y]) => Math.abs(x - n[0]) < 0.02 && Math.abs(y - n[1]) < 0.02);
+export const rOf = n => [[1, 0], [0, 1], [-1, 0], [0, -1]].findIndex(([x, y]) => Math.abs(x - n[0]) < 0.02 && Math.abs(y - n[1]) < 0.02);
 // puts things against the walls of one room, clear of doors, tall things clear of windows, nothing on top of anything else
-function packer(sp, S, had) {
+export function packer(sp, S, had) {
   const boxes = had.map(q => { const w = q.r % 2 ? q.w : q.d, d = q.r % 2 ? q.d : q.w; return [q.x - w / 2, q.y - d / 2, q.x + w / 2, q.y + d / 2] }), ends = [];
   const rect = (s, s0, s1, o0, o1) => { const P4 = [[s0, o0], [s1, o0], [s1, o1], [s0, o1]].map(([k, o]) => [s.a[0] + s.u[0] * k + s.n[0] * o, s.a[1] + s.u[1] * k + s.n[1] * o]), X = P4.map(p => p[0]), Y = P4.map(p => p[1]); return [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)] };
   const keep = S.flatMap(s => s.doors.map(d => rect(s, d.s0 - 0.05, d.s1 + 0.05, 0, 0.85))), hit = (a, b, g = 0.005) => a[0] < b[2] - g && a[2] > b[0] + g && a[1] < b[3] - g && a[3] > b[1] + g, room = b => [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]].every(([x, y]) => inRing(x + (x < (b[0] + b[2]) / 2 ? 0.02 : -0.02), y + (y < (b[1] + b[3]) / 2 ? 0.02 : -0.02), sp.pts));
