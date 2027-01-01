@@ -118,7 +118,10 @@ export function porchParts(P, lvId, rect, opt = {}, self = null) {
 const key = a => a.pts.map(p => p.map(r3).join()).join(' ');
 // puts a porch into the model, or sets out again the one whose floor is given
 export function setPorch(P, lvId, rect, opt, old = null) { const pg = old?.pg || uid('G'); if (old) { P.pave = P.pave.filter(a => a === old || a.pg !== pg); P.columns = P.columns.filter(c => c.pg !== pg) }
-  const q = porchParts(P, lvId, rect, opt, old?.id || null), id = old?.id || uid('A'), f = { ...q.floor, id, lv: lvId, pg, ...(old?.pc ? { pc: old.pc } : {}) }; f.porch = { ...opt, at: key(f) }; if (opt.name) f.name = opt.name; if (old) Object.assign(old, f); else P.pave.push(f);
+  const q = porchParts(P, lvId, rect, opt, old?.id || null), mid = a => a.x != null ? [a.x, a.y] : (b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])(boxOf(a.pts));
+  // pieces taken away or changed by hand are not put back. Each is known by what it is and how far across and back it stood
+  for (const g of opt.gone || []) { const L = g.k === 'col' ? q.columns : q.pave, at = [rect[0] + (rect[2] - rect[0]) * g.u, rect[1] + (rect[3] - rect[1]) * g.v]; let b = null; L.forEach((a, i) => { if (g.k !== 'col' && a.kind !== g.k) return; const m = mid(a), d = D(m[0] - at[0], m[1] - at[1]); if (d < 1.1 && (!b || d < b.d)) b = { d, i } }); if (b) L.splice(b.i, 1) }
+  const id = old?.id || uid('A'), f = { ...q.floor, id, lv: lvId, pg, ...(old?.pc ? { pc: old.pc } : {}) }; f.porch = { ...opt, at: key(f) }; if (opt.name) f.name = opt.name; if (old) Object.assign(old, f); else P.pave.push(f);
   for (const a of q.pave) P.pave.push({ id: uid('A'), lv: lvId, pg, ...a }); for (const c of q.columns) P.columns.push({ id: uid('C'), lv: lvId, pg, ...c }); return f }
 export const porchRectOf = f => boxOf(f.pts);
 // after any change: a floor that was moved or stretched takes its porch with it, and a copied floor gets a porch of its own
