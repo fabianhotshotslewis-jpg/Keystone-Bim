@@ -16,18 +16,18 @@ export const WALL_TYPES = {
 export const uid = p => p + Math.random().toString(36).slice(2, 9);
 
 export function newProject(name = 'New project') {
-  return { v: 1, id: uid('P'), name, updated: Date.now(), levels: [{ id: 'L1', name: 'Ground floor', elev: 0, height: 3.0 }],
+  return { v: 1, id: uid('P'), name, rule: 1, updated: Date.now(), levels: [{ id: 'L1', name: 'Ground floor', elev: 0, height: 3.048 }],
     walls: [], openings: [], columns: [], fix: [], settings: { roofSlab: true, slabT: 0.15 } };
 }
 export function sampleProject() {
   const P = newProject('Sample classroom');
   const W = 9.14, D = 7.32, pts = [[0, 0], [W, 0], [W, D], [0, D]];
   pts.forEach((a, i) => { const b = pts[(i + 1) % 4]; P.walls.push({ id: 'W' + i, lv: 'L1', x1: a[0], y1: a[1], x2: b[0], y2: b[1], type: 'b150', t: 0.2 }) });
-  P.openings.push({ id: 'O1', wall: 'W0', kind: 'door', off: 1.2, w: 0.9, h: 2.1, sill: 0 });
-  P.openings.push({ id: 'O2', wall: 'W0', kind: 'window', off: 4.6, w: 2.4, h: 1.2, sill: 0.9 });
-  P.openings.push({ id: 'O3', wall: 'W2', kind: 'window', off: 3.0, w: 2.4, h: 1.2, sill: 0.9 });
-  P.openings.push({ id: 'O4', wall: 'W2', kind: 'window', off: 6.2, w: 2.4, h: 1.2, sill: 0.9 });
-  P.openings.push({ id: 'O5', wall: 'W1', kind: 'window', off: 3.66, w: 1.5, h: 1.2, sill: 0.9 });
+  P.openings.push({ id: 'O1', wall: 'W0', kind: 'door', off: 1.2, w: 0.9, h: 2.134, sill: 0 });
+  P.openings.push({ id: 'O2', wall: 'W0', kind: 'window', off: 4.6, w: 2.4, h: 1.2, sill: 0.934 });
+  P.openings.push({ id: 'O3', wall: 'W2', kind: 'window', off: 3.0, w: 2.4, h: 1.2, sill: 0.934 });
+  P.openings.push({ id: 'O4', wall: 'W2', kind: 'window', off: 6.2, w: 2.4, h: 1.2, sill: 0.934 });
+  P.openings.push({ id: 'O5', wall: 'W1', kind: 'window', off: 3.66, w: 1.5, h: 1.2, sill: 0.934 });
   pts.forEach((p, i) => P.columns.push({ id: 'C' + i, lv: 'L1', x: p[0], y: p[1], s: 0.3 }));
   return P;
 }
