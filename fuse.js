@@ -55,9 +55,10 @@ function readSizes(sheets) {
       const by = new Map(marks.map(m => [m, []]));
       for (const q of s.items) { if (!/^\d{3,4}$/.test(q.s)) continue; const qx = q.x + (q.rot ? 0 : q.w / 2), qy = q.y - (q.rot ? q.w / 2 : 0); let b = null, bd = 540;
         for (const m of marks) { const mx = m.x + m.w / 2, dy = m.y - qy; if (dy < -30) continue; const d = Math.abs(mx - qx) + Math.max(0, dy); if (d < bd) { bd = d; b = m } } if (b) by.get(b).push({ v: +q.s, rot: q.rot, x: qx, y: qy }) }
+      const blades = m => s.items.some(i => /BLADE|LOUV|JALOUSIE/i.test(i.s) && i.y > m.y && i.y < m.y + 150 && i.x < m.x + 140 && i.x + i.w > m.x - 160);
       for (const [m, ds] of by) { const w = Math.max(0, ...ds.filter(d => !d.rot && d.v <= 6000).map(d => d.v)), vs = ds.filter(d => d.rot && d.v >= 300).sort((a, b) => a.y - b.y); if (!w || !vs.length) continue;
         if (m.s[0] === 'D') out[m.s] = { w: w / 1000, h: Math.max(...vs.map(d => d.v)) / 1000, sill: 0, from: s.n };
-        else { const sill = vs.length > 1 ? vs[vs.length - 1].v / 1000 : null; out[m.s] = { w: w / 1000, h: vs[0].v / 1000, sill, from: s.n } } }
+        else { const sill = vs.length > 1 ? vs[vs.length - 1].v / 1000 : null; out[m.s] = { w: w / 1000, h: vs[0].v / 1000, sill, from: s.n, ...(blades(m) ? { louv: true } : {}) } } }
     }
     for (const H of s.items.filter(i => /^Height$/i.test(i.s))) { const W = s.items.find(i => /^Width$/i.test(i.s) && Math.abs(i.y - H.y) < 3 && Math.abs(i.x - H.x) < 200); if (!W) continue;
       for (const r of s.items) { if (!/^[A-Z]{0,2}[DW]\d{1,2}[A-Z]?$/.test(r.s) || r.y < H.y || r.y > H.y + 400 || r.x > W.x || W.x - r.x > 200) continue; const at = c => s.items.find(i => /^\d{3,4}$/.test(i.s) && Math.abs(i.y - r.y) < 4 && Math.abs(i.x + i.w / 2 - c.x - c.w / 2) < 25);
@@ -96,6 +97,19 @@ function roofOutline(data, X, Z, ext, inside) {
   return { pts, hole };
 }
 
+// beams: pairs of parallel lines at beam width, joined across the columns and beams they pass through
+function strips(ls, wMin, wMax, minLen = 0.8) {
+  const out = [];
+  for (let i = 0; i < ls.length; i++) { let free = [[ls[i].a, ls[i].b]]; for (let j = i + 1; j < ls.length && ls[j].v - ls[i].v <= wMax && free.length; j++) { const w = ls[j].v - ls[i].v; if (w < 0.03) continue;
+      const hit = []; free = free.flatMap(([p, q]) => { const m = Math.max(p, ls[j].a), n = Math.min(q, ls[j].b); if (n - m < 0.15) return [[p, q]]; hit.push([m, n]); return [[p, m], [n, q]].filter(([e, f]) => f - e > 0.15) }); if (w >= wMin) for (const [a, b] of hit) out.push({ v: (ls[i].v + ls[j].v) / 2, w, a, b }) } }
+  out.sort((p, q) => p.v - q.v || p.a - q.a); const lines = []; for (const r of out) { const l = lines.find(l => Math.abs(l.v - r.v) < 0.06 && Math.abs(l.w - r.w) < 0.06); if (l) l.r.push(r); else lines.push({ v: r.v, w: r.w, r: [r] }) }
+  return lines.flatMap(l => { l.r.sort((p, q) => p.a - q.a); const m = []; for (const r of l.r) { const c = m[m.length - 1]; if (c && r.a - c.b < 0.75) c.b = Math.max(c.b, r.b); else m.push({ v: l.v, w: l.w, a: r.a, b: r.b }) } return m }).filter(r => r.b - r.a >= minLen);
+}
+// beam sizes drawn as small sections with the name underneath ("BEAM TYPE 1": width below it, depth at its side)
+function beamTypes(s) { const out = {}; for (const m of s.items) { const t = /^(BEAM TYPE \d+|FLAT BEAM|BELT\b.*BEAM|TYP(?:ICAL|\.)? BEAM)$|^(BEAM TYPE \d+)\b/i.exec(m.s); if (!t || m.rot) continue; const k = (t[1] || t[2]).toUpperCase().replace(/^(BELT.*|TYP.*)$/, 'TYP. BEAM'), mx = m.x + m.w / 2; let w = null, d = null, bw = 110, bd = 230;
+    for (const q of s.items) { if (!/^\d{3}$/.test(q.s)) continue; const qx = q.x + (q.rot ? 0 : q.w / 2), dy = m.y - (q.rot ? q.y - q.w / 2 : q.y), dx = Math.abs(qx - mx); if (dy < 0 || dx > 110) continue; if (!q.rot && dy + dx < bw) { bw = dy + dx; w = +q.s / 1000 } if (q.rot && dy + dx < bd) { bd = dy + dx; d = +q.s / 1000 } }
+    if (d && (w || /FLAT/.test(k)) && !out[k]) out[k] = { w, d } } return out }
+
 export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
   const site = R.plans.find(s => s.site), rep = [], X = { columns: [], sizes: {}, found: {}, report: rep, foyers: [], extra: [] }; R.fused = X;
   const say = (t, sheets) => rep.push({ t, sheets });
@@ -133,6 +147,9 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
       (q.b.fw ||= []).push(fr);
       // strip width: the pair of lines either side of each foundation wall
       for (const [rs, ls] of [[fr.H, L.H], [fr.V, L.V]]) for (const r of rs) { if (r.b - r.a < 2.5) continue; for (let d = 0.27; d <= 0.65; d += 0.005) { const c = Math.min(cover(ls, r.v - d, r.a, r.b, 0.012), cover(ls, r.v + d, r.a, r.b, 0.012)); if (c > 0.3 * (r.b - r.a)) { const nl = v => ls.slice(lower(ls, v - 0.015), lower(ls, v + 0.015)).filter(p => p.b > r.a && p.a < r.b).sort((p, q) => (q.b - q.a) - (p.b - p.a))[0]; const p = nl(r.v - d), q = nl(r.v + d); fwid.push(p && q ? q.v - p.v : 2 * d); break } } }
+      // ground beams named with their size ("450mm BY 450mm GB"); those under walls are already strip footings
+      for (const i of s.items) { const m = /(\d{3})\s*mm\s*(?:x|by)\s*(\d{3})\s*mm.*\b(?:GB|GROUND BEAM)/i.exec(i.s); if (!m || i.x < fb.sheetBox.x0 - 60 || i.x > fb.sheetBox.x1 + 60) continue; const w = +m[1] / 1000, dd = +m[2] / 1000, gx = FX(i.x + (i.rot ? -i.h / 2 : i.w / 2)), gz = FZ(i.y - (i.rot ? i.w / 2 : i.h / 2)), d = i.rot ? 'V' : 'H', v = i.rot ? gx : gz, al = i.rot ? gz : gx;
+        const st = strips(hL[d].filter(l => Math.abs(l.v - v) < 1.5), w - 0.04, w + 0.04, 2).filter(r => al > r.a - 0.5 && al < r.b + 0.5).sort((p, q) => Math.abs(p.v - v) - Math.abs(q.v - v))[0]; if (!st) continue; X.gbeams ||= []; if (X.gbeams.some(o => o.dir === d && Math.abs(o.v - st.v) < 0.3 && o.a < st.b && o.b > st.a)) continue; X.gbeams.push({ dir: d, v: st.v, a: st.a, b: st.b, w, d: dd, name: q.b.name, p: d === 'H' ? [st.a, st.v] : [st.v, st.a], q: d === 'H' ? [st.b, st.v] : [st.v, st.b] }) }
       // columns marked CL1, C1 …, centred on their own outline
       const sb = fb.sheetBox, size = cs || 0.3;
       for (const i of s.items) { if (!/^(CL|C|COL)\s?-?\d{1,2}$/i.test(i.s) || i.x < sb.x0 - 60 || i.x > sb.x1 + 60 || i.y < sb.y0 - 60 || i.y > sb.y1 + 60) continue;
@@ -146,6 +163,7 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
       for (const [p, q] of [big, [big[1], big[0]]]) { const miss = p.c.filter(c => !q.c.some(o => Math.abs(o[v] - c[v]) < 0.6)); if (!miss.length || miss.length > p.c.length * 0.3) continue; for (const c of miss) { const n = { ...c, [u]: q.c[0][u] }; if (X.columns.some(o => Math.hypot(o.x - n.x, o.z - n.z) < 0.6)) continue; X.columns.push(n); q.c.push(n); filled++ } } } }
   const fw = mode(fwid, 0.03), pw = mode(pwid, 0.05); if (fw) X.found.fw = Math.round(fw * 100) / 100; if (pw) X.found.pw = Math.round(pw * 100) / 100;
   if (fN) say('Foundation plans traced for ' + fN + ' block' + (fN > 1 ? 's' : '') + (fw ? ': strip footings ' + Math.round(X.found.fw * 1000) + ' mm wide' : '') + (pw ? ', column bases ' + Math.round(X.found.pw * 1000) + ' mm square' : ''), fs.map(s => s.n));
+  if (X.gbeams?.length) say(X.gbeams.length + ' ground beams, ' + Math.round(X.gbeams[0].w * 1000) + ' × ' + Math.round(X.gbeams[0].d * 1000), fs.map(s => s.n));
   if (X.columns.length) say(X.columns.length + ' columns, ' + Math.round(X.columns[0].s * 1000) + ' mm square' + (filled ? ' (' + filled + ' not labelled on the drawing, placed opposite their partners)' : ''), [...new Set(X.columns.map(c => c.sheet))]);
   // ---- cross-check walls: on the foundation plan and the overall plan but missing from the floor plan → put in
   let added = 0, unseen = 0;
@@ -170,6 +188,18 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
       const xs = o.pts.map(p => p[0]), zs = o.pts.map(p => p[1]), w = Math.max(...xs) - Math.min(...xs), d = Math.max(...zs) - Math.min(...zs); if (w < (x1 - x0) * 0.8 || d < (z1 - z0) * 0.8 || Math.min(...xs) <= ex.x0 + 0.2 || Math.max(...xs) >= ex.x1 - 0.2) continue;
       if (area && !o.hole) { X.roofTry = o; continue } X.roof = { ...o, t: 0.15, up, sheet: s.n }; break }
   }
+  for (const s of R.sheets.filter(s => /roof|structur|other/.test(s.role) && s.items.filter(i => /\bBEAM\b/i.test(i.s)).length > 8)) { if (X.beams) break; const G = grid(s), pr = []; for (const g of G) for (const h of G0) if (g.s === h.s) pr.push([g, h]); if (pr.length < 8) continue; const types = Object.assign({}, ...R.sheets.filter(q => q !== s && q.items.some(i => /BEAM/i.test(i.s))).map(beamTypes), beamTypes(s)), T1 = Object.entries(types).filter(([, t]) => t.w); if (!T1.length) continue;
+    const dy = mode(pr.map(([g, h]) => g.y - h.y), 2), c = new Map(); for (const [g, h] of pr) { const k = Math.round((g.x - h.x) / 3); c.set(k, (c.get(k) || 0) + 1) } const E = X.roof ? { x0: Math.min(...X.roof.pts.map(p => p[0])), x1: Math.max(...X.roof.pts.map(p => p[0])), z0: Math.min(...X.roof.pts.map(p => p[1])), z1: Math.max(...X.roof.pts.map(p => p[1])) } : null; if (!E) break;
+    let best = null; for (const [k, n] of c) { if (n < 6) continue; const dx = mode(pr.map(([g, h]) => g.x - h.x).filter(v => Math.abs(v - k * 3) < 4), 1), names = s.items.filter(i => /BEAM TYPE|TYP\.? BEAM/i.test(i.s) && sx(i.x - dx) > E.x0 && sx(i.x - dx) < E.x1 && sz(i.y - dy) > E.z0 && sz(i.y - dy) < E.z1).length; if (!best || names > best.names) best = { dx, names } } if (!best || best.names < 5) continue;
+    const data = await extract(await pdf.getPage(s.n), OPS), grey = g => { const [r, gg, b] = rgb(g.c); return Math.min(r, gg, b) > 120 && Math.max(r, gg, b) - Math.min(r, gg, b) < 20 }, L = hv(data, x => sx(x - best.dx), y => sz(y - dy), g => g.w >= 0.8 && !grey(g));
+    const inE = (v, a, b, h) => h ? v > E.z0 - 0.4 && v < E.z1 + 0.4 && b > E.x0 && a < E.x1 : v > E.x0 - 0.4 && v < E.x1 + 0.4 && b > E.z0 && a < E.z1, ws = T1.map(([, t]) => t.w), B = { H: [], V: [] };
+    for (const d of ['H', 'V']) for (const r of strips(L[d].filter(l => inE(l.v, l.a, l.b, d === 'H')), 0.12, Math.max(...ws) + 0.17, 0.7)) { const t = T1.map(([k, t]) => [k, t, Math.abs(t.w - r.w)]).sort((p, q) => p[2] - q[2])[0]; if (t[2] > (t[1].w > 0.35 ? 0.17 : 0.035)) continue; const at = s.items.filter(i => /BEAM/i.test(i.s)).map(i => { const x = sx(i.x + (i.rot ? -i.h / 2 : i.w / 2) - best.dx), z = sz(i.y - (i.rot ? i.w / 2 : i.h / 2) - dy), [al, ac] = d === 'H' ? [x, z] : [z, x]; return { s: i.s, d: Math.abs(ac - r.v), in: al > r.a && al < r.b && !!i.rot === (d === 'V') || al > r.a && al < r.b && /FLAT/i.test(i.s) } }).filter(q => q.in && q.d < 0.6).sort((p, q) => p.d - q.d)[0]; if (at && /FLAT/i.test(at.s)) continue; B[d].push({ ...r, w: t[1].w, d: t[1].d, mark: t[0].replace(/\b(\w)(\w*)/g, (_, a, b) => a + b.toLowerCase()) }) }
+    // carry ends to the beam they meet, then let the cross beams stop at the faces of the long ones so nothing is counted twice
+    for (const [d, o] of [['H', 'V'], ['V', 'H']]) for (const r of B[d]) for (const e of ['a', 'b']) { const t = B[o].filter(q => r.v > q.a - 0.5 && r.v < q.b + 0.5 && Math.abs(q.v - r[e]) < q.w / 2 + 0.4).sort((p, q) => Math.abs(p.v - r[e]) - Math.abs(q.v - r[e]))[0]; if (t) r[e] = e === 'a' ? Math.min(r.a, t.v) : Math.max(r.b, t.v) }
+    const big = (a, b) => a.w * a.d * 100 + (a.b - a.a) * 0.001 - b.w * b.d * 100 - (b.b - b.a) * 0.001; X.beams = [];
+    for (const [d, o] of [['H', 'V'], ['V', 'H']]) for (const r of B[d]) { let parts = [[r.a, r.b]]; for (const q of B[o]) { const g = big(q, r); if (g < 0 || (g === 0 && d === 'H')) continue; if (r.v < q.a - 0.05 || r.v > q.b + 0.05) continue; parts = parts.flatMap(([m, n]) => q.v + q.w / 2 <= m || q.v - q.w / 2 >= n ? [[m, n]] : [[m, q.v - q.w / 2], [q.v + q.w / 2, n]].filter(([e, f]) => f - e > 0.3)) }
+      for (const [m, n] of parts) X.beams.push({ p: d === 'H' ? [m, r.v] : [r.v, m], q: d === 'H' ? [n, r.v] : [r.v, n], w: r.w, d: r.d, mark: r.mark }) }
+    const by = {}; for (const b of X.beams) { const k = b.mark + ' (' + Math.round(b.w * 1000) + ' × ' + Math.round(b.d * 1000) + ')'; by[k] = (by[k] || 0) + Math.hypot(b.q[0] - b.p[0], b.q[1] - b.p[1]) } if (X.beams.length) say('Roof beams: ' + Object.entries(by).map(([k, v]) => k + ' ' + v.toFixed(0) + ' m').join(', '), [s.n]); else X.beams = null }
   if (!X.roof && X.roofTry) X.roof = { ...X.roofTry, t: 0.15, up };
   if (X.roof) { const xs = X.roof.pts.map(p => p[0]), zs = X.roof.pts.map(p => p[1]); say('Roof slab ' + (Math.max(...xs) - Math.min(...xs)).toFixed(2) + ' × ' + (Math.max(...zs) - Math.min(...zs)).toFixed(2) + ' m' + (X.roof.hole ? ', open over the court' : '') + (up ? ', with a ' + Math.round(up * 1000) + ' mm upstand round the edge' : ''), [X.roof.sheet, ...upS].filter(Boolean)) }
   // ---- covered entrances between blocks (foyer, lobby, porch): floor at room level
@@ -178,5 +208,14 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
     const ray = (ls, v, al, dir) => ls.filter(l => al > l.a - 0.3 && al < l.b + 0.3 && (l.v - v) * dir > 0).sort((p, q) => (p.v - q.v) * dir)[0], l = ray(W.V, x, z, -1), r = ray(W.V, x, z, 1); if (!l || !r || r.v - l.v > 20) continue;
     const near = [l, r].sort((p, q) => (p.b - p.a) - (q.b - q.a))[0], z0 = near.a, zs = X.roof ? X.roof.pts.map(p => p[1]) : [near.b], z1 = Math.abs(Math.max(...zs) - near.b) < 1.5 ? near.b : near.b; if (z < z0 || z > z1) continue;
     if (!X.foyers.some(f => Math.abs(f.x0 - l.v) < 1)) { X.foyers.push({ name: i.s.replace(/\s*&\s*$/, ''), x0: l.v + l.t / 2, x1: r.v - r.t / 2, z0, z1 }); say(i.s.charAt(0) + i.s.slice(1).toLowerCase() + ' floor between the blocks', [site.n]) } }
-  if (X.rails) say('Handrail round the open area, left open at the ramps', rails);
+  // ---- ramps outside the building: a box of lines marked RAMP with its inner end on the building
+  const E = X.roof ? { x0: Math.min(...X.roof.pts.map(p => p[0])), x1: Math.max(...X.roof.pts.map(p => p[0])), z0: Math.min(...X.roof.pts.map(p => p[1])), z1: Math.max(...X.roof.pts.map(p => p[1])) } : null; X.ramps = [];
+  const br = ls => { const by = new Map(), out = []; for (const l of ls) { const k = Math.round(l.v / 0.03); (by.get(k) || by.set(k, []).get(k)).push(l) } for (const g of by.values()) { g.sort((p, q) => p.a - q.a); let c = null; for (const l of g) if (c && l.a - c.b < 1.3) c.b = Math.max(c.b, l.b); else out.push(c = { ...l }) } return out }, RH = SL.H.concat(br(SL.H)), RV = SL.V.concat(br(SL.V));
+  if (E) for (const i of site.items.filter(i => /^RAMP\b/i.test(i.s))) { const x = sx(i.x + i.w / 2), z = sz(i.y - i.h / 2); let best = null;
+    for (const [d, c, o, e0, e1, al, ac] of [['H', RH, RV, E.x0, E.x1, x, z], ['V', RV, RH, E.z0, E.z1, z, x]]) for (const [edge, dir] of [[e0, -1], [e1, 1]]) { if ((al - edge) * dir < -0.8 || (al - edge) * dir > 6) continue;
+      const sd = c.filter(l => { const out = ((dir < 0 ? l.a : l.b) - edge) * dir, inn = ((dir < 0 ? l.b : l.a) - edge) * dir; return out > 0.8 && out < 7 && inn < 0.9 && Math.abs(l.v - ac) < 4 }), far = o.filter(l => (l.v - edge) * dir > 1 && (l.v - edge) * dir < 7 && l.b - l.a > 1 && l.b - l.a < 5 && ac > l.a - 1.2 && ac < l.b + 1.2);
+      for (const f of far) { const near = v => sd.find(l => Math.abs(l.v - v) < 0.12 && Math.abs((dir < 0 ? l.a : l.b) - f.v) < 0.15), n = (near(f.a) ? 1 : 0) + (near(f.b) ? 1 : 0); if (!n) continue; const run = (f.v - edge) * dir, sc = n * 3 - Math.abs((f.a + f.b) / 2 - ac) - run * 0.1; if (!best || sc > best.sc) best = { sc, d, edge, far: f.v, a: f.a, b: f.b } } }
+    if (!best || X.ramps.some(r => Math.abs(r.far - best.far) < 0.3 && Math.abs(r.a - best.a) < 0.3)) continue; X.ramps.push(best) }
+  if (X.ramps.length) say(X.ramps.length + ' ramp' + (X.ramps.length > 1 ? 's' : '') + ' outside the building, up to the corridors and entrance', [site.n]);
+  if (X.rails) say('Handrail round the open area' + (X.foyers.length ? ' and across the entrance' : '') + ', left open at the ramps', rails);
 }

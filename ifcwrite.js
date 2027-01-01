@@ -73,6 +73,8 @@ export function writeIFC(P) {
     // paving (open concrete areas) and ramps; plan y runs down the screen, IFC y runs north
     const poly = ps => put(`IFCPOLYLINE((${[...ps, ps[0]].map(p => pt(p[0], -p[1])).join(',')}))`);
     for (const a of (P.pave || []).filter(a => a.lv === lv.id)) { const t2 = a.t ?? 0.15;
+      if (a.kind === 'beam') { const [p, q] = a.pts, len = Math.hypot(q[0] - p[0], q[1] - p[1]); if (len < 0.01) continue; const h = a.d - (a.over || 0), pr = put(`IFCRECTANGLEPROFILEDEF(.AREA.,$,${put(`IFCAXIS2PLACEMENT2D(${pt(len / 2, 0)},$)`)},${f(len)},${f(a.w)})`);
+        inside.push(put(`IFCBEAM(${guid()},${oh},${str((a.name || 'Beam') + ' ' + Math.round(a.w * 1000) + ' x ' + Math.round(a.d * 1000))},$,$,${place(stPl, 0, 0, 0)},${shape([put(`IFCEXTRUDEDAREASOLID(${pr},${put(`IFCAXIS2PLACEMENT3D(${pt(p[0], -p[1], a.top - a.d)},${Z},${dir((q[0] - p[0]) / len, -(q[1] - p[1]) / len, 0)})`)},${Z},${f(h)})`)])},$,.BEAM.)`)); continue }
       if (a.kind === 'rail' || (a.kind === 'roof' && a.up > 0.02)) { // straight bars: handrails, or the roof's upstand
         const rings = a.kind === 'rail' ? [a.pts] : [a.pts, a.hole].filter(Boolean), sols = [];
         for (const r of rings) for (let i = 0; i < (a.kind === 'rail' ? 1 : r.length); i++) { const p = r[i], q = r[(i + 1) % r.length], len = Math.hypot(q[0] - p[0], q[1] - p[1]); if (len < 0.01) continue; const ux = (q[0] - p[0]) / len, uy = -(q[1] - p[1]) / len;

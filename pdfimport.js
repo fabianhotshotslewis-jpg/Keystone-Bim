@@ -307,7 +307,7 @@ export function toProject(chosen, opts = {}) {
       out.walls.push({ id, x1: r3(A.x), y1: r3(A.z), x2: r3(B.x), y2: r3(B.z), t: r3(w.t), ...(w.foot != null ? { foot: w.foot } : {}) });
       const L = Math.hypot(B.x - A.x, B.z - A.z);
       for (const o of w.openings.flatMap(o => splitPair(o, opts.fused?.sizes))) { const S = opts.fused?.sizes?.[o.tag], sw = S && S.w > 0.4 && Math.abs(S.w - o.w) < 0.4 ? S.w : o.w, width = Math.min(sw, L - 0.1), off = Math.max(width / 2 + 0.05, Math.min(L - width / 2 - 0.05, o.off)); if (width < 0.4) continue;
-        const mk = o.tag ? { mark: o.tag } : {}; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: S?.h || 1.2, sill: S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk }) }
+        const mk = o.tag ? { mark: o.tag } : {}; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: S?.h || 1.2, sill: S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk, ...(S?.louv ? { louv: true } : {}) }) }
     }
     const C = T((b.bbox.x0 + b.bbox.x1) / 2, (b.bbox.z0 + b.bbox.z1) / 2); out.labels.push({ s: b.name, x: r3(C.x), y: r3(C.z) });
     // where the corner of this drawing's piece of sheet lands, so the drawing can lie faintly under the walls
@@ -317,7 +317,11 @@ export function toProject(chosen, opts = {}) {
   const fu = opts.fused;
   if (fu) { const inB = (b, x, z) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), q = T(b.bbox.x1, b.bbox.z1); return x > Math.min(p.x, q.x) - 0.8 && x < Math.max(p.x, q.x) + 0.8 && z > Math.min(p.z, q.z) - 0.8 && z < Math.max(p.z, q.z) + 0.8 };
     out.columns = fu.columns.filter(c => chosen.some(({ b }) => inB(b, c.x, c.z))).map(c => ({ x: r3(c.x), y: r3(c.z), s: c.s }));
-    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails }
+    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails;
+    out.beams = whole ? fu.beams || [] : []; out.gbeams = (fu.gbeams || []).filter(g => chosen.some(({ b }) => inB(b, (g.p[0] + g.q[0]) / 2, (g.p[1] + g.q[1]) / 2)));
+    // outside ramps run from the ground up to the corridor, or to room level at an entrance; the entrance handrail stops either side
+    out.ramps = []; out.erails = []; for (const r of whole ? fu.ramps || [] : []) { const f = r.d === 'V' && out.foyers.find(f => r.a > f.x0 - 0.5 && r.b < f.x1 + 0.5 && Math.abs(r.edge - f.z1) < 0.6), e = f ? f.z1 : r.edge, P2 = (u, v) => (r.d === 'H' ? [u, v] : [v, u]).map(r3);
+      out.ramps.push({ pts: [P2(r.far, r.a), P2(r.far, r.b), P2(e, r.b), P2(e, r.a)], w: r3(r.b - r.a), entrance: !!f }); if (f && fu.rails) for (const [m, n] of [[f.x0, r.a], [r.b, f.x1]]) if (n - m > 0.3) out.erails.push([[r3(m), r3(f.z1 - 0.05)], [r3(n), r3(f.z1 - 0.05)]]) } }
   // the open areas, and the walkway between each and the walls around it
   out.areas = [];
   for (const A of opts.areas || []) { const R = A.rect, side = (axisH, v, lo, hi, dir) => { let best = null;
