@@ -73,6 +73,12 @@ export function writeIFC(P) {
     // paving (open concrete areas) and ramps; plan y runs down the screen, IFC y runs north
     const poly = ps => put(`IFCPOLYLINE((${[...ps, ps[0]].map(p => pt(p[0], -p[1])).join(',')}))`);
     for (const a of (P.pave || []).filter(a => a.lv === lv.id)) { const t2 = a.t ?? 0.15;
+      if (a.kind === 'rail' || (a.kind === 'roof' && a.up > 0.02)) { // straight bars: handrails, or the roof's upstand
+        const rings = a.kind === 'rail' ? [a.pts] : [a.pts, a.hole].filter(Boolean), sols = [];
+        for (const r of rings) for (let i = 0; i < (a.kind === 'rail' ? 1 : r.length); i++) { const p = r[i], q = r[(i + 1) % r.length], len = Math.hypot(q[0] - p[0], q[1] - p[1]); if (len < 0.01) continue; const ux = (q[0] - p[0]) / len, uy = -(q[1] - p[1]) / len;
+          const bars = a.kind === 'rail' ? [1 / 3, 2 / 3, 1].map(k => [a.base + a.h * k - 0.04, 0.04, 0.04]) : [[a.base + t2, a.up, 0.15]];
+          for (const [z, h, w] of bars) { const pr = put(`IFCRECTANGLEPROFILEDEF(.AREA.,$,${put(`IFCAXIS2PLACEMENT2D(${pt(len / 2, 0)},$)`)},${f(len)},${f(w)})`); sols.push(put(`IFCEXTRUDEDAREASOLID(${pr},${put(`IFCAXIS2PLACEMENT3D(${pt(p[0], -p[1], z)},${Z},${dir(ux, uy, 0)})`)},${Z},${f(h)})`)) } }
+        inside.push(put(a.kind === 'rail' ? `IFCRAILING(${guid()},${oh},${str('Handrail')},$,$,${place(stPl, 0, 0, 0)},${shape(sols)},$,.HANDRAIL.)` : `IFCWALL(${guid()},${oh},${str('Roof upstand')},$,$,${place(stPl, 0, 0, 0)},${shape(sols)},$,.PARAPET.)`)); if (a.kind === 'rail') continue }
       if (a.kind === 'ramp') {
         const lo = [(a.pts[0][0] + a.pts[1][0]) / 2, -(a.pts[0][1] + a.pts[1][1]) / 2], hi = [(a.pts[2][0] + a.pts[3][0]) / 2, -(a.pts[2][1] + a.pts[3][1]) / 2];
         const run = Math.hypot(hi[0] - lo[0], hi[1] - lo[1]) || 1, ux = (hi[0] - lo[0]) / run, uy = (hi[1] - lo[1]) / run, nx = uy, ny = -ux, w = a.w || Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]);
@@ -82,8 +88,8 @@ export function writeIFC(P) {
         const r = put(`IFCRAMP(${guid()},${oh},${str('Ramp ' + Math.round(w * 1000) + ' wide')},$,$,${place(stPl, 0, 0, 0)},${shape([sol])},$,.STRAIGHT_RUN_RAMP.)`); inside.push(r);
       } else {
         const prof = a.hole ? put(`IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,${poly(a.pts)},(${poly(a.hole)}))`) : put(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,${poly(a.pts)})`);
-        const sol = put(`IFCEXTRUDEDAREASOLID(${prof},${put(`IFCAXIS2PLACEMENT3D(${pt(0, 0, a.top - t2)},$,$)`)},${Z},${f(t2)})`);
-        inside.push(put(`IFCSLAB(${guid()},${oh},${str(a.name || 'Paving')},$,$,${place(stPl, 0, 0, 0)},${shape([sol])},$,.BASESLAB.)`));
+        const sol = put(`IFCEXTRUDEDAREASOLID(${prof},${put(`IFCAXIS2PLACEMENT3D(${pt(0, 0, a.kind === 'roof' ? a.base : a.top - t2)},$,$)`)},${Z},${f(t2)})`);
+        inside.push(put(`IFCSLAB(${guid()},${oh},${str(a.name || 'Paving')},$,$,${place(stPl, 0, 0, 0)},${shape([sol])},$,${a.kind === 'roof' ? '.ROOF.' : '.BASESLAB.'})`));
       }
     }
     const rects = slabFor(P, lv.id), t = P.settings?.slabT || 0.15;

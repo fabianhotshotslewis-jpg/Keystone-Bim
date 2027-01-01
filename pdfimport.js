@@ -3,6 +3,7 @@
 // finds the walls (heavy lines), windows (light lines in line with walls), doors and other openings, splits a
 // sheet into buildings, and places each building on the site by matching its room names with the overall plan.
 import { extract, weights, autoWeight, detect, findScale, readLevels } from './trace.js';
+import { fuse } from './fuse.js';
 
 const PT = 0.0254 / 72;
 const ROLE = t => /FOUNDATION/i.test(t) ? 'foundation' : /ROOF/i.test(t) ? 'roof' : /ELEVATION/i.test(t) && !/PLAN/i.test(t.replace(/ELEVATION PLAN/i, '')) ? 'elevation' : /SECTION/i.test(t) && !/PLAN/i.test(t) ? 'section' : /ELECTRICAL|PLUMBING|DRAINAGE|LIGHTING|POWER/i.test(t) ? 'services' : /SITE/i.test(t) ? 'site' : /PLAN/i.test(t) ? 'plan' : 'other';
@@ -27,11 +28,13 @@ export async function readSet(pdf, OPS, progress = () => { }) {
   let levels = null; try { levels = await readLevels(pdf) } catch (e) { /* none */ }
   place(plans);
   const site = plans.find(s => s.site), areas = site ? findAreas(site) : [];
+  const R = { sheets, plans, levels, areas };
+  try { await fuse(pdf, OPS, R, analyse, progress) } catch (e) { console.warn('fuse', e) }
   for (const s of plans) delete s._data;
-  return { sheets, plans, levels, areas };
+  return R;
 }
 
-async function analyse(page, s, OPS) {
+export async function analyse(page, s, OPS) {
   const W = s.vp.width, H = s.vp.height, raw = await extract(page, OPS);
   const box = { x0: 0, y0: 0, x1: W, y1: H };
   if (s.lab && s.lab.x > W * 0.7) box.x1 = s.lab.x - 15; else if (s.lab && s.lab.y > H * 0.7) box.y1 = s.lab.y - 15;
@@ -73,7 +76,7 @@ function scan(s, data, box, mpu, minLen = 12) {
     for (const x of r.walls) { if (thin && (x.col || Math.hypot(x.x1 - x.x0, x.z1 - x.z0) < 1.5)) continue; all.push({ ...x, lw: g.w, thin }) }
     if (!thin) for (const o of r.openings) allOpen.push(o) }
   // opening tags (D1, W3 …) in metres
-  const tags = s.items.filter(i => /^[A-Z]?[DW]\d{1,2}[A-Z]?$/.test(i.s)).map(i => ({ k: i.s.replace(/^[A-Z](?=[DW])/, '')[0], ...toM(i.x + i.w / 2, i.y - i.h / 2) }));
+  const tags = s.items.filter(i => /^[A-Z]?[DW]\d{1,2}[A-Z]?$/i.test(i.s)).map(i => ({ s: i.s.toUpperCase(), k: i.s.toUpperCase().replace(/^[A-Z](?=[DW])/, '')[0], ...toM(i.x + i.w / 2, i.y - i.h / 2) }));
   const labels = s.items.filter(i => i.h >= 8 && /[A-Z]{3,}/.test(i.s) && i.s.length <= 30 && !/PLAN|SCALE|SLAB|CONCRETE|FINISH|MESH|COLOR|CLIENT|NOTE|SEE |DETAIL|SECTION/i.test(i.s) && i.x < box.x1).map(i => ({ s: i.s.toUpperCase(), ...toM(i.x, i.y) }));
   const pieces = all.map(w => ({ ...line(w), kind: w.col ? 'pier' : 'wall' }));
   const opens = allOpen.map(o => ({ ...line(o), kind: o.kind }));
@@ -118,6 +121,7 @@ function assemble(ps, opens, tags, raw = {}) {
   const lines = []; // cluster by direction and offset
   for (const p of [...ps].sort((a, b) => a.deg - b.deg || a.v - b.v)) { const L = lines.find(l => l.deg === p.deg && Math.abs(l.v - p.v) < 0.13); if (L) L.ps.push(p); else lines.push({ deg: p.deg, v: p.v, ps: [p] }) }
   const tagAt = (P, r = 1.6) => { let best = null, bd = r; for (const t of tags) { const d = Math.hypot(t.x - P.x, t.z - P.z); if (d < bd) { bd = d; best = t } } return best };
+  const markAt = (P, k, r = 2.4) => { let best = null, bd = r; for (const t of tags) { if (t.k !== k) continue; const d = Math.hypot(t.x - P.x, t.z - P.z); if (d < bd) { bd = d; best = t.s } } return best };
   const walls = [];
   for (const L of lines) {
     const maxW = Math.max(...L.ps.map(p => p.lw || 0)); for (const p of L.ps) if (p.kind === 'wall' && (p.lw || 0) < maxW - 0.1) p.kind = 'glass';
@@ -157,14 +161,16 @@ function assemble(ps, opens, tags, raw = {}) {
       // gaps between pieces: doors and windows
       const solid = c.iv.slice().sort((a, b) => a.a - b.a); let reach = solid[0].b;
       for (let i = 1; i < solid.length; i++) { const x = solid[i]; if (x.a - reach >= 0.55 && !ops.some(o => o.a < x.a && o.b > reach)) { const P = pt(L.deg, (reach + x.a) / 2, v), tg = tagAt(P), d = lo.find(o => o.a <= reach + 0.15 && o.b >= x.a - 0.15); ops.push({ kind: tg ? (tg.k === 'D' ? 'door' : 'window') : d ? d.kind : (x.a - reach <= 1.3 ? 'door' : 'window'), a: reach, b: x.a, src: tg ? 'tag' : 'gap' }) } reach = Math.max(reach, x.b) }
+      // a short unmarked run of thin lines is an open door leaf or a fitting, not a window
+      for (let i = ops.length - 1; i >= 0; i--) if (ops[i].src === 'glazing' && ops[i].b - ops[i].a < 1.1 && !markAt(pt(L.deg, (ops[i].a + ops[i].b) / 2, v), 'W')) ops.splice(i, 1);
       const A = pt(L.deg, c.a, v), B = pt(L.deg, c.b, v);
-      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src })), deg: L.deg });
+      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src, tag: markAt(pt(L.deg, (o.a + o.b) / 2, v), o.kind === 'door' ? 'D' : 'W') })), deg: L.deg });
     }
   }
   // a short piece running right alongside a longer wall is part of that wall's drawing (a pier, a frame): drop it
-  for (let i = walls.length - 1; i >= 0; i--) { const w = walls[i], L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1); if (L >= 1.2 || w.openings.length) continue; const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, mx = (w.x1 + w.x2) / 2, my = (w.y1 + w.y2) / 2;
+  for (let i = walls.length - 1; i >= 0; i--) { const w = walls[i], L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1); if (L < 1e-6 || (L < 1.2 && w.openings.length)) continue; const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, mx = (w.x1 + w.x2) / 2, my = (w.y1 + w.y2) / 2;
     if (walls.some(o => { if (o === w) return false; const M = Math.hypot(o.x2 - o.x1, o.y2 - o.y1); if (M <= L) return false; const vx = (o.x2 - o.x1) / M, vy = (o.y2 - o.y1) / M; if (Math.abs(ux * vy - uy * vx) > 0.1) return false;
-      const along = (mx - o.x1) * vx + (my - o.y1) * vy, off = Math.abs(-(mx - o.x1) * vy + (my - o.y1) * vx); return along > -0.3 && along < M + 0.3 && off < (w.t + o.t) / 2 + 0.3 })) walls.splice(i, 1) }
+      const along = (mx - o.x1) * vx + (my - o.y1) * vy, off = Math.abs(-(mx - o.x1) * vy + (my - o.y1) * vx), lap = Math.min(M, along + L / 2) - Math.max(0, along - L / 2); return L < 1.2 ? along > -0.3 && along < M + 0.3 && off < (w.t + o.t) / 2 + 0.3 : lap > 0.7 * L && off < (w.t + o.t) / 2 + 0.12 })) walls.splice(i, 1) }
   heal(walls, tagAt);
   let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9, len = 0; for (const w of walls) { x0 = Math.min(x0, w.x1, w.x2); x1 = Math.max(x1, w.x1, w.x2); z0 = Math.min(z0, w.y1, w.y2); z1 = Math.max(z1, w.y1, w.y2); len += Math.hypot(w.x2 - w.x1, w.y2 - w.y1) }
   return { walls, bbox: { x0, z0, x1, z1 }, len };
@@ -182,7 +188,7 @@ function heal(ws, tagAt = () => null) {
     if (e === 1) for (const op of w.openings) op.off += ext;
     // a long carry past the jamb: a door or window if one is marked there
     if (ext > 0.55) { const gap = ext - 0.05, mid = { x: I.ex + I.ux * gap / 2, z: I.ey + I.uy * gap / 2 }, tg = freeTag(mid, 1.0);
-      if (tg && gap >= 0.55) { w.openings.push({ kind: tg.k === 'D' ? 'door' : 'window', off: e === 2 ? I.L + gap / 2 : gap / 2 + 0.05, w: gap, src: 'corner' }); used.push({ x: tg.x, z: tg.z }) } }
+      if (tg && gap >= 0.55) { w.openings.push({ kind: tg.k === 'D' ? 'door' : 'window', off: e === 2 ? I.L + gap / 2 : gap / 2 + 0.05, w: gap, src: 'corner', tag: tg.s }); used.push({ x: tg.x, z: tg.z }) } }
     w['x' + e] = x; w['y' + e] = y };
   for (let pass = 0; pass < 2; pass++) for (const w of ws) for (const e of [1, 2]) {
     const I = endInfo(w, e); if (I.L < 1e-6) continue;
@@ -285,6 +291,8 @@ function findAreas(site) {
   return out;
 }
 
+// two doors side by side with only a column between them read as one wide gap: put back the two doors
+const splitPair = (o, sizes) => { const S = sizes?.[o.tag]; if (o.kind !== 'door' || !S || S.w > 1.3 || o.w < S.w * 1.75 || o.w > S.w * 2 + 1) return [o]; const d = (o.w - S.w) / 2; return [{ ...o, off: o.off - d, w: S.w }, { ...o, off: o.off + d, w: S.w }] };
 // convert the chosen buildings into studio walls and openings (plan metres, y down), laid out on the site
 export function toProject(chosen, opts = {}) {
   const out = { walls: [], openings: [], labels: [], under: [] }; let rowX = 0, rowZ = null;
@@ -296,16 +304,20 @@ export function toProject(chosen, opts = {}) {
     if (!b.place) rowX += (b.bbox.x1 - b.bbox.x0) + 6;
     for (const w of b.walls) {
       const A = T(w.x1, w.y1), B = T(w.x2, w.y2), id = 'W' + Math.random().toString(36).slice(2, 9);
-      out.walls.push({ id, x1: r3(A.x), y1: r3(A.z), x2: r3(B.x), y2: r3(B.z), t: r3(w.t) });
+      out.walls.push({ id, x1: r3(A.x), y1: r3(A.z), x2: r3(B.x), y2: r3(B.z), t: r3(w.t), ...(w.foot != null ? { foot: w.foot } : {}) });
       const L = Math.hypot(B.x - A.x, B.z - A.z);
-      for (const o of w.openings) { const width = Math.min(o.w, L - 0.1), off = Math.max(width / 2 + 0.05, Math.min(L - width / 2 - 0.05, o.off)); if (width < 0.4) continue;
-        out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: 2.1, sill: 0 } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: 1.2, sill: 0.9 }) }
+      for (const o of w.openings.flatMap(o => splitPair(o, opts.fused?.sizes))) { const S = opts.fused?.sizes?.[o.tag], sw = S && S.w > 0.4 && Math.abs(S.w - o.w) < 0.4 ? S.w : o.w, width = Math.min(sw, L - 0.1), off = Math.max(width / 2 + 0.05, Math.min(L - width / 2 - 0.05, o.off)); if (width < 0.4) continue;
+        const mk = o.tag ? { mark: o.tag } : {}; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: S?.h || 1.2, sill: S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk }) }
     }
     const C = T((b.bbox.x0 + b.bbox.x1) / 2, (b.bbox.z0 + b.bbox.z1) / 2); out.labels.push({ s: b.name, x: r3(C.x), y: r3(C.z) });
     // where the corner of this drawing's piece of sheet lands, so the drawing can lie faintly under the walls
     const o = b.origin || { x: 0, y: 0 }, P = T((b.sheetBox.x0 - o.x) * b.mpu, (b.sheetBox.y0 - o.y) * b.mpu), rot = b.place ? b.place.rot : 0;
     out.under.push({ sheet: s.n, box: b.sheetBox, mpu: b.mpu, x: r3(P.x), y: r3(P.z), rot, w: (b.sheetBox.x1 - b.sheetBox.x0) * b.mpu, h: (b.sheetBox.y1 - b.sheetBox.y0) * b.mpu });
   }
+  const fu = opts.fused;
+  if (fu) { const inB = (b, x, z) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), q = T(b.bbox.x1, b.bbox.z1); return x > Math.min(p.x, q.x) - 0.8 && x < Math.max(p.x, q.x) + 0.8 && z > Math.min(p.z, q.z) - 0.8 && z < Math.max(p.z, q.z) + 0.8 };
+    out.columns = fu.columns.filter(c => chosen.some(({ b }) => inB(b, c.x, c.z))).map(c => ({ x: r3(c.x), y: r3(c.z), s: c.s }));
+    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails }
   // the open areas, and the walkway between each and the walls around it
   out.areas = [];
   for (const A of opts.areas || []) { const R = A.rect, side = (axisH, v, lo, hi, dir) => { let best = null;
@@ -315,8 +327,16 @@ export function toProject(chosen, opts = {}) {
       return best || 0 };
     const gT = side(true, R.z0, R.x0, R.x1, -1), gB = side(true, R.z1, R.x0, R.x1, 1), gL = side(false, R.x0, R.z0, R.z1, -1), gR = side(false, R.x1, R.z0, R.z1, 1);
     const E = { x0: R.x0 - gL, x1: R.x1 + gR, z0: R.z0 - gT, z1: R.z1 + gB }, rect = q => [[q.x0, q.z0], [q.x1, q.z0], [q.x1, q.z1], [q.x0, q.z1]].map(([x, z]) => [r3(x), r3(z)]);
+    // the covered strips between neighbouring blocks at the corners of the walkway, out to the roof edge
+    const strips = []; if (out.roof) { const xs = out.roof.pts.map(p => p[0]), zs = out.roof.pts.map(p => p[1]), rb = { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) };
+      const horiz = out.walls.filter(w => Math.abs(w.y2 - w.y1) < 0.05).map(w => ({ v: w.y1, a: Math.min(w.x1, w.x2), b: Math.max(w.x1, w.x2), t: w.t }));
+      for (const [xa, xb] of [[rb.x0, E.x0], [E.x1, rb.x1]]) for (const [z, dir] of [[E.z0, 1], [E.z1, -1]]) { if (xb - xa < 2) continue; const m = (xa + xb) / 2, n = horiz.filter(h => h.a < m - 1 && h.b > m + 1 && (h.v - z) * dir > 0.8 && (h.v - z) * dir < 6).sort((p, q) => (p.v - q.v) * dir)[0], back = horiz.some(h => h.a < m - 1 && h.b > m + 1 && Math.abs(h.v - z) < 0.6); if (!n || !back) continue;
+        const e = n.v - dir * n.t / 2; strips.push(rect({ x0: xa, x1: xb, z0: Math.min(z, e), z1: Math.max(z, e) })) } }
     const run = Math.max(0, ...A.ramps.map(r => r.run));
-    out.areas.push({ name: A.name, t: A.t, pts: rect(R), walk: gT + gB + gL + gR > 0 ? { pts: rect(E), hole: rect(R) } : null, rise: run ? Math.round(run / 12 / 0.025) * 0.025 : 0,
+    out.areas.push({ strips, name: A.name, t: A.t, pts: rect(R), walk: gT + gB + gL + gR > 0 ? { pts: rect(E), hole: rect(R) } : null, rise: run ? Math.round(run / 12 / 0.025) * 0.025 : 0,
+      rails: fu?.rails ? [[[R.x0, R.z0], [R.x1, R.z0]], [[R.x1, R.z0], [R.x1, R.z1]], [[R.x1, R.z1], [R.x0, R.z1]], [[R.x0, R.z1], [R.x0, R.z0]]].flatMap(([p, q]) => { const L = Math.hypot(q[0] - p[0], q[1] - p[1]), ux = (q[0] - p[0]) / L, uz = (q[1] - p[1]) / L; let parts = [[0, L]];
+        for (const r of A.ramps) { const d = Math.abs(-(r.high.x - p[0]) * uz + (r.high.z - p[1]) * ux); if (d > 0.5) continue; const t = (r.high.x - p[0]) * ux + (r.high.z - p[1]) * uz; parts = parts.flatMap(([m, n]) => t + r.w / 2 <= m || t - r.w / 2 >= n ? [[m, n]] : [[m, t - r.w / 2], [t + r.w / 2, n]].filter(([e, f]) => f - e > 0.2)) }
+        return parts.map(([m, n]) => [[r3(p[0] + ux * m), r3(p[1] + uz * m)], [r3(p[0] + ux * n), r3(p[1] + uz * n)]]) }) : [],
       ramps: A.ramps.map(r => { const ux = r.high.x - r.low.x, uz = r.high.z - r.low.z, L = Math.hypot(ux, uz) || 1, nx = -uz / L * r.w / 2, nz = ux / L * r.w / 2;
         return { w: r3(r.w), run: r3(r.run), pts: [[r.low.x + nx, r.low.z + nz], [r.low.x - nx, r.low.z - nz], [r.high.x - nx, r.high.z - nz], [r.high.x + nx, r.high.z + nz]].map(([x, z]) => [r3(x), r3(z)]) } }) });
   }

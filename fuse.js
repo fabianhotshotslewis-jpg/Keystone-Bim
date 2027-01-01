@@ -1,0 +1,182 @@
+// KEYSTONE BIM — bring every sheet of a drawing set together into one building.
+// Floor plans give the walls. Each other sheet is lined up with them and adds or corrects what it shows:
+// overall plan (exact position and size of each block), foundation plans (footings, columns, walls missed on the floor
+// plan), roof plan (roof outline and the open court in it), sections and details (levels, footing sizes, corridor level,
+// roof edge), and the door and window legends (real sizes).
+import { extract } from './trace.js';
+
+const rgb = c => { const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c || ''); return m ? [1, 2, 3].map(i => parseInt(m[i], 16)) : [0, 0, 0] };
+const isNote = c => { const [r, g, b] = rgb(c); return (r > 180 && g < 120 && b < 120) || (Math.min(r, g, b) > 140 && Math.max(r, g, b) - Math.min(r, g, b) < 20) }; // red dimensions, grey grid lines
+const r3 = v => Math.round(v * 1000) / 1000;
+const mode = (a, q = 1) => { const c = new Map(); let best = null; for (const x of a) { const k = Math.round(x / q); c.set(k, (c.get(k) || 0) + 1); if (best == null || c.get(k) > c.get(best)) best = k } if (best == null) return null; const m = a.filter(x => Math.round(x / q) === best).sort((p, q2) => p - q2); return m[m.length >> 1] };
+
+// drawn lines as horizontal and vertical runs in metres, touching pieces joined
+export function hv(data, X, Z, keep = g => !isNote(g.c)) {
+  const H = [], V = [];
+  for (const g of data.segs) { if (!keep(g)) continue; const x0 = X(g.x0), z0 = Z(g.y0), x1 = X(g.x1), z1 = Z(g.y1);
+    if (Math.abs(z1 - z0) < 0.02 && Math.abs(x1 - x0) > 0.05) H.push({ v: (z0 + z1) / 2, a: Math.min(x0, x1), b: Math.max(x0, x1), w: g.w });
+    else if (Math.abs(x1 - x0) < 0.02 && Math.abs(z1 - z0) > 0.05) V.push({ v: (x0 + x1) / 2, a: Math.min(z0, z1), b: Math.max(z0, z1), w: g.w }) }
+  const merge = ls => { const by = new Map(); for (const l of ls) { const k = Math.round(l.v / 0.02); (by.get(k) || by.set(k, []).get(k)).push(l) } const out = [];
+    for (const g of by.values()) { g.sort((p, q) => p.a - q.a); let c = null; for (const l of g) { if (c && l.a <= c.b + 0.03) { c.b = Math.max(c.b, l.b); c.w = Math.max(c.w, l.w) } else { c = { ...l }; out.push(c) } } } return out.sort((p, q) => p.v - q.v) };
+  return { H: merge(H), V: merge(V) };
+}
+const lower = (ls, v) => { let a = 0, b = ls.length; while (a < b) { const m = (a + b) >> 1; if (ls[m].v < v) a = m + 1; else b = m } return a };
+const cover = (ls, v, a, b, tol) => { const iv = []; for (let i = lower(ls, v - tol); i < ls.length && ls[i].v <= v + tol; i++) { const p = Math.max(a, ls[i].a), q = Math.min(b, ls[i].b); if (q > p) iv.push([p, q]) } iv.sort((p, q) => p[0] - q[0]); let s = 0, e = a; for (const [p, q] of iv) if (q > e) { s += q - Math.max(p, e); e = q } return s };
+// straight walls as H/V runs
+const runs = (walls, T = (x, y) => ({ x, z: y })) => { const H = [], V = []; walls.forEach((w, i) => { const A = T(w.x1, w.y1), B = T(w.x2, w.y2); if (Math.abs(A.z - B.z) < 0.05) H.push({ v: (A.z + B.z) / 2, a: Math.min(A.x, B.x), b: Math.max(A.x, B.x), t: w.t, i }); else if (Math.abs(A.x - B.x) < 0.05) V.push({ v: (A.x + B.x) / 2, a: Math.min(A.z, B.z), b: Math.max(A.z, B.z), t: w.t, i }) }); H.sort((p, q) => p.v - q.v); V.sort((p, q) => p.v - q.v); return { H, V } };
+
+// line drawing A up with B: find the shift (and small size correction) where most wall length falls on B's lines.
+// faces: B holds the two faces of each wall rather than its centre line. range: how far to look.
+function register(A, B, { faces = false, range = Infinity, ks = [1], pref = [1], tol = 0.035 } = {}) {
+  let best = null;
+  for (const k of ks) {
+    const votes = (as, bs) => { const h = new Map(); for (const a of as) { const L = a.b - a.a; if (L < 1) continue; for (const f of faces ? [-a.t / 2, a.t / 2] : [0]) { const v = a.v * k + f, seen = new Set();
+          for (let i = isFinite(range) ? lower(bs, v - range) : 0; i < bs.length && bs[i].v <= v + range; i++) { if (bs[i].b - bs[i].a < 0.5) continue; const q = Math.round((bs[i].v - v) / 0.02); if (!seen.has(q)) { seen.add(q); h.set(q, (h.get(q) || 0) + L) } } } }
+      const s = [...h.keys()].map(q => [q * 0.02, (h.get(q) || 0) + 0.7 * ((h.get(q - 1) || 0) + (h.get(q + 1) || 0))]).sort((p, q) => q[1] - p[1]); return s.slice(0, isFinite(range) ? 8 : 14).map(x => x[0]) };
+    const dxs = votes(A.V, B.V), dzs = votes(A.H, B.H);
+    for (const dx of dxs) for (const dz of dzs) { let s = 0;
+      for (const a of A.V) s += faces ? Math.min(cover(B.V, a.v * k + dx - a.t / 2, a.a * k + dz, a.b * k + dz, tol), cover(B.V, a.v * k + dx + a.t / 2, a.a * k + dz, a.b * k + dz, tol)) : cover(B.V, a.v * k + dx, a.a * k + dz, a.b * k + dz, tol * 2);
+      for (const a of A.H) s += faces ? Math.min(cover(B.H, a.v * k + dz - a.t / 2, a.a * k + dx, a.b * k + dx, tol), cover(B.H, a.v * k + dz + a.t / 2, a.a * k + dx, a.b * k + dx, tol)) : cover(B.H, a.v * k + dz, a.a * k + dx, a.b * k + dx, tol * 2);
+      const sc = s - Math.min(...pref.map(p => Math.abs(k / p - 1))) * 5; if (!best || sc > best.sc) best = { k, dx, dz, s, sc } } }
+  if (!best) return null; best.total = [...A.H, ...A.V].reduce((t, a) => t + (a.b - a.a), 0) * best.k; best.share = best.s / best.total; return best;
+}
+const KS = Array.from({ length: 33 }, (_, i) => 1 + (i - 16) * 0.0025);
+
+// the value written beside a label ("T.O.F" over "-914"), the most common over all sheets
+function levelOf(sheets, re) { const got = []; for (const s of sheets) for (const i of s.items) { if (!re.test(i.s)) continue; const inl = i.s.match(/(-?\d{2,5})\s*$/); if (inl) { got.push(+inl[1]); continue }
+    let b = null, bd = 30; for (const q of s.items) { if (!/^-?\d{1,5}$/.test(q.s) || q.rot !== i.rot) continue; const dy = q.y - i.y, dx = Math.abs(q.x + q.w - i.x - i.w); if (dy < -2 || dy > 22 || dx > 40) continue; const d = dy + dx * 0.5; if (d < bd) { bd = d; b = +q.s } } if (b != null) got.push(b) } return mode(got) }
+
+// door and window sizes: drawn legends (a mark under each drawing with its dimensions) and schedules (Width / Height table)
+function readSizes(sheets) {
+  const out = {};
+  for (const s of sheets) {
+    const marks = s.items.filter(i => /^[DW]\d{1,2}[A-Z]?$/.test(i.s)); const names = new Set(marks.map(m => m.s));
+    if (/LEGEND|SCHEDULE|DOOR|WINDOW/i.test(s.title) && s.role !== 'plan' && names.size >= 3 && names.size > marks.length * 0.7) {
+      const by = new Map(marks.map(m => [m, []]));
+      for (const q of s.items) { if (!/^\d{3,4}$/.test(q.s)) continue; const qx = q.x + (q.rot ? 0 : q.w / 2), qy = q.y - (q.rot ? q.w / 2 : 0); let b = null, bd = 540;
+        for (const m of marks) { const mx = m.x + m.w / 2, dy = m.y - qy; if (dy < -30) continue; const d = Math.abs(mx - qx) + Math.max(0, dy); if (d < bd) { bd = d; b = m } } if (b) by.get(b).push({ v: +q.s, rot: q.rot, x: qx, y: qy }) }
+      for (const [m, ds] of by) { const w = Math.max(0, ...ds.filter(d => !d.rot && d.v <= 6000).map(d => d.v)), vs = ds.filter(d => d.rot && d.v >= 300).sort((a, b) => a.y - b.y); if (!w || !vs.length) continue;
+        if (m.s[0] === 'D') out[m.s] = { w: w / 1000, h: Math.max(...vs.map(d => d.v)) / 1000, sill: 0, from: s.n };
+        else { const sill = vs.length > 1 ? vs[vs.length - 1].v / 1000 : null; out[m.s] = { w: w / 1000, h: vs[0].v / 1000, sill, from: s.n } } }
+    }
+    for (const H of s.items.filter(i => /^Height$/i.test(i.s))) { const W = s.items.find(i => /^Width$/i.test(i.s) && Math.abs(i.y - H.y) < 3 && Math.abs(i.x - H.x) < 200); if (!W) continue;
+      for (const r of s.items) { if (!/^[A-Z]{0,2}[DW]\d{1,2}[A-Z]?$/.test(r.s) || r.y < H.y || r.y > H.y + 400 || r.x > W.x || W.x - r.x > 200) continue; const at = c => s.items.find(i => /^\d{3,4}$/.test(i.s) && Math.abs(i.y - r.y) < 4 && Math.abs(i.x + i.w / 2 - c.x - c.w / 2) < 25);
+        const w = at(W), h = at(H); if (w && h && !out[r.s]) out[r.s] = { w: +w.s / 1000, h: +h.s / 1000, sill: null, from: s.n } } }
+  }
+  return out;
+}
+
+// roof outline: flood the roof drawing from outside; what the flood can't reach is roof, less the open court inside it
+function roofOutline(data, X, Z, ext, inside) {
+  const c = 0.1, nx = Math.ceil((ext.x1 - ext.x0) / c), nz = Math.ceil((ext.z1 - ext.z0) / c); if (nx * nz > 6e6 || nx < 20 || nz < 20) return null;
+  const L = hv(data, X, Z), g = new Uint8Array(nx * nz), I = x => Math.floor((x - ext.x0) / c), J = z => Math.floor((z - ext.z0) / c);
+  for (const l of L.H) { if (l.b - l.a < 0.25) continue; const j = J(l.v); if (j < 0 || j >= nz) continue; for (let i = Math.max(0, I(l.a)); i <= Math.min(nx - 1, I(l.b)); i++) g[j * nx + i] = 1 }
+  for (const l of L.V) { if (l.b - l.a < 0.25) continue; const i = I(l.v); if (i < 0 || i >= nx) continue; for (let j = Math.max(0, J(l.a)); j <= Math.min(nz - 1, J(l.b)); j++) g[j * nx + i] = 1 }
+  const flood = (seeds, block) => { const m = new Uint8Array(nx * nz), q = []; for (const k of seeds) if (!block[k] && !m[k]) { m[k] = 1; q.push(k) } while (q.length) { const k = q.pop(), i = k % nx, j = (k / nx) | 0; for (const n of [i ? k - 1 : -1, i < nx - 1 ? k + 1 : -1, j ? k - nx : -1, j < nz - 1 ? k + nx : -1]) if (n >= 0 && !m[n] && !block[n]) { m[n] = 1; q.push(n) } } return m };
+  const border = []; for (let i = 0; i < nx; i++) border.push(i, (nz - 1) * nx + i); for (let j = 0; j < nz; j++) border.push(j * nx, j * nx + nx - 1);
+  const out = flood(border, g); let sol = new Uint8Array(nx * nz); for (let k = 0; k < nx * nz; k++) sol[k] = out[k] ? 0 : 1;
+  // rub out thin leftovers (leader lines, text boxes touching the edge): shrink then grow by 0.5 m
+  const sweep = (m, r, v) => { for (const [n1, n2, s1, s2] of [[nz, nx, nx, 1], [nx, nz, 1, nx]]) { const o = m.slice(); for (let a = 0; a < n1; a++) { let last = -1e9; for (let b = 0; b < n2; b++) { const k = a * s1 + b * s2; if (o[k] === v) last = b; else if (b - last <= r) m[k] = v } last = 1e9; for (let b = n2 - 1; b >= 0; b--) { const k = a * s1 + b * s2; if (o[k] === v) last = b; else if (last - b <= r) m[k] = v } } } };
+  sweep(sol, 5, 0); sweep(sol, 5, 1);
+  const trace = (m, seedTest) => { // biggest (or seeded) patch of 1s → its outer edge as a polygon
+    const seen = new Uint8Array(nx * nz); let best = null; for (let k = 0; k < nx * nz; k++) { if (!m[k] || seen[k]) continue; const q = [k], cs = []; seen[k] = 1; while (q.length) { const p = q.pop(); cs.push(p); const i = p % nx, j = (p / nx) | 0; for (const n of [i ? p - 1 : -1, i < nx - 1 ? p + 1 : -1, j ? p - nx : -1, j < nz - 1 ? p + nx : -1]) if (n >= 0 && m[n] && !seen[n]) { seen[n] = 1; q.push(n) } } if ((!seedTest || cs.includes(seedTest)) && (!best || cs.length > best.length)) best = cs }
+    if (!best) return null; const M = new Uint8Array(nx * nz); for (const k of best) M[k] = 1; let s = Infinity; for (const k of best) if (k < s) s = k; let i = s % nx, j = (s / nx) | 0; const at = (a, b) => a >= 0 && b >= 0 && a < nx && b < nz && M[b * nx + a];
+    let x = i, y = j, d = 0; const pts = []; const D = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    do { pts.push([x, y]); x += D[d][0]; y += D[d][1]; // keep the patch on the right-hand side
+      const R = [[x, y], [x - 1, y], [x - 1, y - 1], [x, y - 1]][d], Lf = [[x, y - 1], [x, y], [x - 1, y], [x - 1, y - 1]][d]; if (at(...Lf)) d = (d + 3) % 4; else if (!at(...R)) d = (d + 1) % 4 } while ((x !== i || y !== j) && pts.length < 2e5);
+    // edges only, then flatten steps under 0.4 m and move each edge onto the nearest long drawn line
+    let E = []; for (let k = 0; k < pts.length; k++) { const [a, b] = pts[k], [p, q] = pts[(k + 1) % pts.length], h = b === q, v = h ? b : a, e = E[E.length - 1]; if (e && e.h === h && e.v === v) e.n++; else E.push({ h, v, n: 1 }) }
+    if (E.length > 1 && E[0].h === E[E.length - 1].h && E[0].v === E[E.length - 1].v) { E[0].n += E.pop().n }
+    for (let go = true; go && E.length > 4;) { go = false; let k = -1; for (let a = 0; a < E.length; a++) if (E[a].n < 4 && (k < 0 || E[a].n < E[k].n)) k = a; if (k >= 0) { const a = E[(k - 1 + E.length) % E.length], b = E[(k + 1) % E.length]; if (a.h === b.h) { if (b.n > a.n) a.v = b.v; a.n += b.n; const ib = (k + 1) % E.length; E = E.filter((_, q) => q !== k && q !== ib); go = true } } }
+    const val = E.map(e => { const raw = (e.h ? ext.z0 : ext.x0) + e.v * c, ls = e.h ? L.H : L.V; let b = raw, bd = 0.25; for (const l of ls) if (l.b - l.a > Math.min(3, e.n * c * 0.5) && Math.abs(l.v - raw) < bd) { bd = Math.abs(l.v - raw); b = l.v } return b });
+    return E.map((e, k) => { const p = (k - 1 + E.length) % E.length; return e.h ? [r3(val[p]), r3(val[k])] : [r3(val[k]), r3(val[p])] }) };
+  const pts = trace(sol); if (!pts || pts.length < 4) return null; let hole = null;
+  if (inside) { const k0 = J(inside.z) * nx + I(inside.x); let s = -1; for (let r = 0; r < 20 && s < 0; r++) for (const d of [0, 1, -1, nx, -nx]) if (!g[k0 + d * r] && !out[k0 + d * r]) { s = k0 + d * r; break }
+    if (s >= 0) { const m = flood([s], g); sweep(m, 3, 1); sweep(m, 3, 0); let n = 0; for (const v of m) n += v; if (n * c * c > 9) hole = trace(m) } }
+  return { pts, hole };
+}
+
+export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
+  const site = R.plans.find(s => s.site), rep = [], X = { columns: [], sizes: {}, found: {}, report: rep, foyers: [], extra: [] }; R.fused = X;
+  const say = (t, sheets) => rep.push({ t, sheets });
+  X.sizes = readSizes(R.sheets); const ns = Object.keys(X.sizes).length; if (ns) say('Door and window sizes read for ' + Object.keys(X.sizes).sort().join(', '), [...new Set(Object.values(X.sizes).map(v => v.from))]);
+  // ---- levels and details from sections and elevations
+  const tof = levelOf(R.sheets, /^T\.?\s?O\.?\s?F\b/i), bof = levelOf(R.sheets, /^B\.?\s?O\.?\s?F\b/i);
+  if (tof != null && bof != null && tof < 0 && bof < tof) { X.found.depth = -bof / 1000; X.found.fd = X.found.pd = (tof - bof) / 1000; say('Footings run from ' + tof + ' to ' + bof + ' mm below ground', []) }
+  for (const s of R.sheets) { if (!s.items.some(i => /CORRIDOR|WALKWAY/i.test(i.s))) continue; for (const c of s.items.filter(i => /^C\.?\s?L\.?$/.test(i.s))) { const g = s.items.filter(i => /^G\.?\s?L\.?$/.test(i.s) && i.y > c.y).sort((a, b) => Math.abs(a.x - c.x) + a.y - Math.abs(b.x - c.x) - b.y)[0]; if (!g) continue;
+      const d = s.items.filter(i => /^\d{2,4}$/.test(i.s) && i.rot && i.y > c.y - 5 && i.y - i.w < g.y + 5 && Math.abs(i.x - g.x) < 120).map(i => +i.s).filter(v => v >= 50 && v <= 1500)[0]; if (d && X.corridor == null) { X.corridor = d / 1000; say('Corridor level ' + d + ' mm above ground', [s.n]) } } }
+  let up = null; const upS = []; for (const s of R.sheets) for (const i of s.items) { const m = /(\d{3})\s*MM\s+(?:HIGH\s+)?(?:UPSTAND|PARAPET)/i.exec(i.s); if (m) { up = +m[1] / 1000; if (!upS.includes(s.n)) upS.push(s.n) } }
+  const rails = R.sheets.filter(s => /elevation|section/.test(s.role) && s.items.some(i => /HAND\s?RAIL/i.test(i.s))).map(s => s.n); X.rails = rails.length > 0;
+  let cs = null; for (const s of R.sheets) for (const i of s.items) { const m = /(\d{3})\s*mm\s*(?:x|by)\s*(\d{3})\s*(?:mm)?\s*COL/i.exec(i.s) || /R\.?C\.?\s*(\d{3})\s*mm.*COL/i.exec(i.s); if (m) cs = +m[1] / 1000 }
+  if (!site?._data) return;
+  // ---- exact position and size of each block, from the overall plan
+  progress('Lining up each block with the overall plan', 0.93);
+  const sx = x => (x - site.origin.x) * site.mpu, sz = y => (y - site.origin.y) * site.mpu, SL = hv(site._data, sx, sz);
+  const blocks = R.plans.filter(s => s !== site).flatMap(s => (s.buildings || []).map(b => ({ s, b }))).filter(q => q.b.place);
+  const rot = (b) => { const c = Math.round(Math.cos(b.place.rot * Math.PI / 180)), s = Math.round(Math.sin(b.place.rot * Math.PI / 180)); return (x, y) => ({ x: x * c - y * s, z: x * s + y * c }) };
+  const T = b => { const r = rot(b); return (x, y) => { const q = r(x, y); return { x: q.x + b.place.dx, z: q.z + b.place.dz } } };
+  for (const { b } of blocks) {
+    const g = rot(b), A = runs(b.walls, g), B = { H: SL.H.map(l => ({ ...l, v: l.v - b.place.dz, a: l.a - b.place.dx, b: l.b - b.place.dx })), V: SL.V.map(l => ({ ...l, v: l.v - b.place.dx, a: l.a - b.place.dz, b: l.b - b.place.dz })) };
+    const f = register(A, B, { faces: true, range: 3, ks: KS }); if (!f || f.share < 0.25) continue;
+    const k = f.k; for (const w of b.walls) { w.x1 *= k; w.y1 *= k; w.x2 *= k; w.y2 *= k; for (const o of w.openings) { o.off *= k; o.w *= k } } for (const l of b.labels) { l.x *= k; l.z *= k }
+    b.bbox = { x0: b.bbox.x0 * k, z0: b.bbox.z0 * k, x1: b.bbox.x1 * k, z1: b.bbox.z1 * k }; b.len *= k; b.mpu *= k; b.place.dx += f.dx; b.place.dz += f.dz; b.place.share = f.share; b.place.k = k;
+  }
+  if (blocks.some(q => q.b.place.share)) say('Each block lined up wall-for-wall with the overall plan', [site.n]);
+  // ---- foundation plans: footings, columns, and a second look at the walls
+  const fs = R.sheets.filter(s => s.role === 'foundation'), fwid = [], pwid = []; let fN = 0;
+  for (const s of fs) { progress('Tracing foundations on sheet ' + s.n, 0.94); let a; try { a = await analyse(await pdf.getPage(s.n), s, OPS) } catch (e) { continue } if (!a.mpu) continue;
+    for (const fb of a.buildings) {
+      let best = null; const A = runs(fb.walls); for (const q of blocks) { const B = runs(q.b.walls, T(q.b)), long = w => Math.max(w.x1 - w.x0, w.z1 - w.z0), k0 = long(q.b.bbox) / long(fb.bbox), half = KS.filter((_, i) => i % 2 === 0), f = register(A, B, { ks: Math.abs(k0 - 1) > 0.05 && k0 > 0.5 && k0 < 2 ? half.concat(half.map(k => k * k0)) : half, pref: [1, k0], tol: 0.06 }); if (f) { f.fit = f.s / Math.min(f.total, q.b.len); if (!best || f.fit > best.fit) best = { ...f, q } } }
+      if (!best || best.fit < 0.45) continue; fN++; const { k, dx, dz, q } = best, F = (x, z) => ({ x: x * k + dx, z: z * k + dz }); fb.to = best; q.b.hasFound = (q.b.hasFound || []).concat(s.n);
+      const mpu = fb.mpu * k, ox = fb.origin.x, oy = fb.origin.y, FX = x => (x - ox) * mpu + dx, FZ = y => (y - oy) * mpu + dz;
+      const L = hv(a._data, FX, FZ), hL = hv(a._data, FX, FZ, g => !isNote(g.c) && g.w >= 0.8), fr = runs(fb.walls, F);
+      (q.b.fw ||= []).push(fr);
+      // strip width: the pair of lines either side of each foundation wall
+      for (const [rs, ls] of [[fr.H, L.H], [fr.V, L.V]]) for (const r of rs) { if (r.b - r.a < 2.5) continue; for (let d = 0.27; d <= 0.65; d += 0.005) { const c = Math.min(cover(ls, r.v - d, r.a, r.b, 0.012), cover(ls, r.v + d, r.a, r.b, 0.012)); if (c > 0.3 * (r.b - r.a)) { const nl = v => ls.slice(lower(ls, v - 0.015), lower(ls, v + 0.015)).filter(p => p.b > r.a && p.a < r.b).sort((p, q) => (q.b - q.a) - (p.b - p.a))[0]; const p = nl(r.v - d), q = nl(r.v + d); fwid.push(p && q ? q.v - p.v : 2 * d); break } } }
+      // columns marked CL1, C1 …, centred on their own outline
+      const sb = fb.sheetBox, size = cs || 0.3;
+      for (const i of s.items) { if (!/^(CL|C|COL)\s?-?\d{1,2}$/i.test(i.s) || i.x < sb.x0 - 60 || i.x > sb.x1 + 60 || i.y < sb.y0 - 60 || i.y > sb.y1 + 60) continue;
+        let hit = 0; const cx = FX(i.x + i.w / 2), cz = FZ(i.y - i.h / 2), snap = (ls, v, al) => { let b = v, bd = 0.4; for (const p of ls) { if (al < p.a - 0.4 || al > p.b + 0.4 || Math.abs(p.v - v) > 0.6) continue; for (const r of ls) { if (al < r.a - 0.4 || al > r.b + 0.4) continue; if (Math.abs(r.v - p.v - size) < 0.03) { const m = (r.v + p.v) / 2; if (Math.abs(m - v) < bd) { bd = Math.abs(m - v); b = m } } } } if (bd < 0.4) hit++; return b };
+        const c = { x: snap(hL.V, cx, cz), z: snap(hL.H, cz, cx), s: size, sheet: s.n, name: q.b.name }; c.hit = hit; const od = X.columns.findIndex(o => Math.hypot(o.x - c.x, o.z - c.z) < 0.6); if (od >= 0) { if (X.columns[od].hit >= hit) continue; X.columns[od] = c } else X.columns.push(c);
+        for (let d = 0.45; d <= 1.25; d += 0.01) { const near = (ls, v, al) => ls.find(p => Math.abs(p.v - v) < 0.03 && p.b - p.a > 0.3 && p.a < al + 1.3 && p.b > al - 1.3), l = near(L.V, c.x - d, c.z), r = near(L.V, c.x + d, c.z), t = near(L.H, c.z - d, c.x), u = near(L.H, c.z + d, c.x); if (l && r && t && u) { pwid.push((r.v - l.v + u.v - t.v) / 2); break } } }
+    } delete a._data }
+  // a column row with nearly every partner across the block: fill in the unlabelled ones
+  let filled = 0; for (const { b } of blocks) { const C = X.columns.filter(c => c.name === b.name); if (C.length < 8) continue;
+    for (const [u, v] of [['x', 'z'], ['z', 'x']]) { const lines = []; for (const c of C) { const l = lines.find(l => Math.abs(l.v - c[u]) < 0.35); if (l) l.c.push(c); else lines.push({ v: c[u], c: [c] }) } const big = lines.filter(l => l.c.length >= 5).sort((p, q) => q.c.length - p.c.length).slice(0, 2); if (big.length < 2) continue;
+      for (const [p, q] of [big, [big[1], big[0]]]) { const miss = p.c.filter(c => !q.c.some(o => Math.abs(o[v] - c[v]) < 0.6)); if (!miss.length || miss.length > p.c.length * 0.3) continue; for (const c of miss) { const n = { ...c, [u]: q.c[0][u] }; if (X.columns.some(o => Math.hypot(o.x - n.x, o.z - n.z) < 0.6)) continue; X.columns.push(n); q.c.push(n); filled++ } } } }
+  const fw = mode(fwid, 0.03), pw = mode(pwid, 0.05); if (fw) X.found.fw = Math.round(fw * 100) / 100; if (pw) X.found.pw = Math.round(pw * 100) / 100;
+  if (fN) say('Foundation plans traced for ' + fN + ' block' + (fN > 1 ? 's' : '') + (fw ? ': strip footings ' + Math.round(X.found.fw * 1000) + ' mm wide' : '') + (pw ? ', column bases ' + Math.round(X.found.pw * 1000) + ' mm square' : ''), fs.map(s => s.n));
+  if (X.columns.length) say(X.columns.length + ' columns, ' + Math.round(X.columns[0].s * 1000) + ' mm square' + (filled ? ' (' + filled + ' not labelled on the drawing, placed opposite their partners)' : ''), [...new Set(X.columns.map(c => c.sheet))]);
+  // ---- cross-check walls: on the foundation plan and the overall plan but missing from the floor plan → put in
+  let added = 0, unseen = 0;
+  for (const { b } of blocks) { if (!b.fw) continue; const W = runs(b.walls, T(b)), inv = (() => { const c = Math.round(Math.cos(b.place.rot * Math.PI / 180)), s = Math.round(Math.sin(b.place.rot * Math.PI / 180)); return p => { const x = p.x - b.place.dx, z = p.z - b.place.dz; return { x: x * c + z * s, y: -x * s + z * c } } })();
+    const F = { H: b.fw.flatMap(f => f.H).sort((p, q) => p.v - q.v), V: b.fw.flatMap(f => f.V).sort((p, q) => p.v - q.v) };
+    for (const d of ['H', 'V']) for (const w of W[d]) b.walls[w.i].foot = cover(F[d], w.v, w.a, w.b, 0.3) > 0.5 * (w.b - w.a);
+    const bb = [T(b)(b.bbox.x0, b.bbox.z0), T(b)(b.bbox.x1, b.bbox.z1)], x0 = Math.min(bb[0].x, bb[1].x) - 0.3, x1 = Math.max(bb[0].x, bb[1].x) + 0.3, z0 = Math.min(bb[0].z, bb[1].z) - 0.3, z1 = Math.max(bb[0].z, bb[1].z) + 0.3;
+    for (const d of ['H', 'V']) for (const f of F[d]) { let parts = [[f.a, f.b]]; for (const w of W[d]) if (Math.abs(w.v - f.v) < 0.35) parts = parts.flatMap(([p, q]) => w.b <= p || w.a >= q ? [[p, q]] : [[p, w.a], [w.b, q]].filter(([m, n]) => n > m));
+      for (const [p, q] of parts) { const [lo, hi] = d === 'H' ? [x0, x1] : [z0, z1], u = Math.max(p, lo), v = Math.min(q, hi); if (v - u < 1.2 || f.v < (d === 'H' ? z0 : x0) || f.v > (d === 'H' ? z1 : x1)) continue;
+        const on = Math.min(cover(SL[d], f.v - f.t / 2, u, v, 0.06), cover(SL[d], f.v + f.t / 2, u, v, 0.06)) / (v - u); if (on < 0.55) { unseen++; continue }
+        const A = inv(d === 'H' ? { x: u, z: f.v } : { x: f.v, z: u }), B = inv(d === 'H' ? { x: v, z: f.v } : { x: f.v, z: v }); b.walls.push({ x1: A.x, y1: A.y, x2: B.x, y2: B.y, t: f.t, openings: [], foot: true, from: 'foundation' }); b.len += v - u; added++ } } }
+  if (added) say(added + ' wall' + (added > 1 ? 's' : '') + ' missing from the floor plans put in from the foundation and overall plans', fs.map(s => s.n).concat(site.n));
+  X.unseen = unseen;
+  // ---- roof plan, lined up by its grid letters and numbers
+  progress('Tracing the roof plan', 0.97);
+  const grid = s => s.items.filter(i => i.h > 8 && /^([A-Z]|([A-Z])\2|\d{1,2})$/.test(i.s)).map(i => ({ s: i.s, x: i.x + i.w / 2, y: i.y - i.h / 2 })), G0 = grid(site), area = R.areas?.[0];
+  for (const s of R.sheets.filter(s => s.role === 'roof')) { if (X.roof) break; const G = grid(s), pr = []; for (const g of G) for (const h of G0) if (g.s === h.s) pr.push([g, h]); if (pr.length < 8) continue;
+    const data = await extract(await pdf.getPage(s.n), OPS), px = mode(pr.map(([g, h]) => g.x - h.x), 2), all = new Map(); for (const [g, h] of pr) { const k = Math.round((g.x - h.x) / 3); all.set(k, (all.get(k) || 0) + 1) }
+    const dys = mode(pr.map(([g, h]) => g.y - h.y), 2), tries = [...all].filter(([, n]) => n >= 6).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => mode(pr.map(([g, h]) => g.x - h.x).filter(v => Math.abs(v - k * 3) < 4), 1));
+    for (const ddx of tries.length ? tries : [px]) { const RX = x => sx(x - ddx), RZ = y => sz(y - dys); let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const { b } of blocks) for (const p of [T(b)(b.bbox.x0, b.bbox.z0), T(b)(b.bbox.x1, b.bbox.z1)]) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z) }
+      const ex = { x0: x0 - 4, z0: z0 - 4, x1: x1 + 4, z1: z1 + 4 }, mid = area ? { x: (area.rect.x0 + area.rect.x1) / 2, z: (area.rect.z0 + area.rect.z1) / 2 } : null, o = roofOutline(data, RX, RZ, ex, mid); if (!o) continue;
+      const xs = o.pts.map(p => p[0]), zs = o.pts.map(p => p[1]), w = Math.max(...xs) - Math.min(...xs), d = Math.max(...zs) - Math.min(...zs); if (w < (x1 - x0) * 0.8 || d < (z1 - z0) * 0.8 || Math.min(...xs) <= ex.x0 + 0.2 || Math.max(...xs) >= ex.x1 - 0.2) continue;
+      if (area && !o.hole) { X.roofTry = o; continue } X.roof = { ...o, t: 0.15, up, sheet: s.n }; break }
+  }
+  if (!X.roof && X.roofTry) X.roof = { ...X.roofTry, t: 0.15, up };
+  if (X.roof) { const xs = X.roof.pts.map(p => p[0]), zs = X.roof.pts.map(p => p[1]); say('Roof slab ' + (Math.max(...xs) - Math.min(...xs)).toFixed(2) + ' × ' + (Math.max(...zs) - Math.min(...zs)).toFixed(2) + ' m' + (X.roof.hole ? ', open over the court' : '') + (up ? ', with a ' + Math.round(up * 1000) + ' mm upstand round the edge' : ''), [X.roof.sheet, ...upS].filter(Boolean)) }
+  // ---- covered entrances between blocks (foyer, lobby, porch): floor at room level
+  const W = { H: [], V: [] }; for (const { b } of blocks) { const r = runs(b.walls, T(b)); W.H.push(...r.H); W.V.push(...r.V) }
+  for (const i of site.items.filter(i => /FOYER|LOBBY|PORCH|VERANDA/i.test(i.s))) { const x = sx(i.x + i.w / 2), z = sz(i.y); if (blocks.some(({ b }) => { const p = T(b)(b.bbox.x0, b.bbox.z0), q = T(b)(b.bbox.x1, b.bbox.z1); return x > Math.min(p.x, q.x) && x < Math.max(p.x, q.x) && z > Math.min(p.z, q.z) && z < Math.max(p.z, q.z) })) continue;
+    const ray = (ls, v, al, dir) => ls.filter(l => al > l.a - 0.3 && al < l.b + 0.3 && (l.v - v) * dir > 0).sort((p, q) => (p.v - q.v) * dir)[0], l = ray(W.V, x, z, -1), r = ray(W.V, x, z, 1); if (!l || !r || r.v - l.v > 20) continue;
+    const near = [l, r].sort((p, q) => (p.b - p.a) - (q.b - q.a))[0], z0 = near.a, zs = X.roof ? X.roof.pts.map(p => p[1]) : [near.b], z1 = Math.abs(Math.max(...zs) - near.b) < 1.5 ? near.b : near.b; if (z < z0 || z > z1) continue;
+    if (!X.foyers.some(f => Math.abs(f.x0 - l.v) < 1)) { X.foyers.push({ name: i.s.replace(/\s*&\s*$/, ''), x0: l.v + l.t / 2, x1: r.v - r.t / 2, z0, z1 }); say(i.s.charAt(0) + i.s.slice(1).toLowerCase() + ' floor between the blocks', [site.n]) } }
+  if (X.rails) say('Handrail round the open area, left open at the ramps', rails);
+}

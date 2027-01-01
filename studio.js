@@ -118,7 +118,7 @@ function bboxItem(e) {
   return null;
 }
 function allOnLevel() { return [...P.walls.filter(w => w.lv === cur).map(w => ({ k: 'wall', id: w.id })), ...P.columns.filter(c => c.lv === cur).map(c => ({ k: 'col', id: c.id })), ...P.pave.filter(c => c.lv === cur).map(c => ({ k: 'pave', id: c.id })), ...P.draft.filter(editable).map(d => ({ k: 'd', id: d.id }))] }
-function kindName(s) { const e = find(s); return s.k === 'wall' ? 'Wall' : s.k === 'col' ? 'Column' : s.k === 'pave' ? (e?.kind === 'ramp' ? 'Ramp' : 'Paving') : s.k === 'open' ? (e?.kind === 'door' ? 'Door' : 'Window') : KIND[e?.k] || 'Item' }
+function kindName(s) { const e = find(s); return s.k === 'wall' ? 'Wall' : s.k === 'col' ? 'Column' : s.k === 'pave' ? ({ ramp: 'Ramp', roof: 'Roof slab', rail: 'Handrail' }[e?.kind] || 'Paving') : s.k === 'open' ? (e?.kind === 'door' ? 'Door' : 'Window') : KIND[e?.k] || 'Item' }
 
 /* ---------------- transforms ---------------- */
 function xf(k, e, f, flip, s, ang) {
@@ -483,7 +483,7 @@ function pick(p, only) {
   if (ok('col')) for (const c of P.columns.filter(c => c.lv === cur)) { const h = F.found ? Math.max(c.s, c.pw ?? foundSet(P).pw) / 2 : c.s / 2; if (Math.abs(p.x - c.x) <= h + tol && Math.abs(p.y - c.y) <= h + tol) return { k: 'col', id: c.id } }
   let best = null, bd = tol;
   for (const d of P.draft) if (editable(d) && ok(d.k)) { const dd = distItem(d, p); if (dd < bd) { bd = dd; best = { k: 'd', id: d.id } } }
-  if (!best && ok('pave') && !F.found) { const on = P.pave.filter(a => a.lv === cur), hit = a => inPoly(p, a.pts) && !(a.hole && inPoly(p, a.hole)); const r = on.find(a => a.kind === 'ramp' && hit(a)) || on.find(a => a.kind !== 'ramp' && hit(a)); if (r) best = { k: 'pave', id: r.id } }
+  if (!best && ok('pave') && !F.found) { const on = P.pave.filter(a => a.lv === cur && a.kind !== 'roof' && a.kind !== 'rail'), rl = P.pave.find(a => a.lv === cur && (a.kind === 'rail' ? segDist(p, { x: a.pts[0][0], y: a.pts[0][1] }, { x: a.pts[1][0], y: a.pts[1][1] }) < tol : a.kind === 'roof' && [a.pts, a.hole].some(r => r && r.some((q, i) => { const n = r[(i + 1) % r.length]; return segDist(p, { x: q[0], y: q[1] }, { x: n[0], y: n[1] }) < tol })))), hit = a => inPoly(p, a.pts) && !(a.hole && inPoly(p, a.hole)); const r = rl || on.find(a => a.kind === 'ramp' && hit(a)) || on.find(a => a.kind !== 'ramp' && hit(a)); if (r) best = { k: 'pave', id: r.id } }
   if (ok('wall')) for (const w of P.walls) if (w.lv === cur) { const hw = F.found && hasFooting(P, w) ? Math.max(w.t, w.fw ?? foundSet(P).fw) / 2 : w.t / 2, dd = Math.max(0, segDist(p, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }) - hw); if (dd < bd - 1e-9) { bd = dd; best = { k: 'wall', id: w.id } } }
   return best;
 }
@@ -781,9 +781,9 @@ function renderSide() {
   <h3>On this storey</h3><div class="tree">${P.walls.filter(w => w.lv === cur).map((w, i) => `<div data-s="wall:${esc(w.id)}" class="${isSel('wall', w.id) ? 'sel' : ''}"><span>Wall ${i + 1}</span><span class="mono">${nf(wallLen(w))} m</span></div>`).join('')}
   ${P.openings.filter(o => P.walls.find(w => w.id === o.wall)?.lv === cur).map((o, i) => `<div data-s="open:${esc(o.id)}" class="${isSel('open', o.id) ? 'sel' : ''}"><span>${o.kind === 'door' ? 'Door' : 'Window'} ${i + 1}</span><span class="mono">${Math.round(o.w * 1000)}</span></div>`).join('')}
   ${P.columns.filter(c => c.lv === cur).map((c, i) => `<div data-s="col:${esc(c.id)}" class="${isSel('col', c.id) ? 'sel' : ''}"><span>Column ${i + 1}</span><span class="mono">${Math.round(c.s * 1000)}</span></div>`).join('')}
-  ${P.pave.filter(a => a.lv === cur).map(a => `<div data-s="pave:${esc(a.id)}" class="${isSel('pave', a.id) ? 'sel' : ''}"><span>${a.kind === 'ramp' ? 'Ramp' : esc(a.name || 'Paving')}</span><span class="mono">${a.kind === 'ramp' ? nf(rampSlope(a).run) + ' m' : nf(paveArea(a), 0) + ' m²'}</span></div>`).join('')}
+  ${P.pave.filter(a => a.lv === cur).map(a => `<div data-s="pave:${esc(a.id)}" class="${isSel('pave', a.id) ? 'sel' : ''}"><span>${a.kind === 'ramp' ? 'Ramp' : esc(a.name || 'Paving')}</span><span class="mono">${a.kind === 'rail' ? nf(D(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1])) + ' m' : a.kind === 'ramp' ? nf(rampSlope(a).run) + ' m' : nf(paveArea(a), 0) + ' m²'}</span></div>`).join('')}
   ${nd ? `<div data-alld><span>Drawing items</span><span class="mono">${nd}</span></div>` : ''}</div>
-  <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b><span>Floor slab area</span><b>${nf(q.slabArea)} m²</b>${q.paveArea ? `<span>Paving area</span><b>${nf(q.paveArea)} m²</b><span>Paving concrete</span><b>${nf(q.paveVol)} m³</b>` : ''}${q.ramps ? `<span>Ramps</span><b>${q.ramps} (${nf(q.rampVol)} m³)</b>` : ''}</div>`;
+  <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b><span>Floor slab area</span><b>${nf(q.slabArea)} m²</b>${q.paveArea ? `<span>Paving area</span><b>${nf(q.paveArea)} m²</b><span>Paving concrete</span><b>${nf(q.paveVol)} m³</b>` : ''}${q.roofArea ? `<span>Roof slab area</span><b>${nf(q.roofArea)} m²</b><span>Roof concrete</span><b>${nf(q.roofVol)} m³</b>` : ''}${q.railLen ? `<span>Handrail</span><b>${nf(q.railLen)} m</b>` : ''}${q.ramps ? `<span>Ramps</span><b>${q.ramps} (${nf(q.rampVol)} m³)</b>` : ''}</div>`;
   $('#hLv').textContent = (F.found ? 'Foundations' : level(P, cur).name) + ' · ' + (P.layers.find(l => l.id === P.curLayer)?.name || '0');
   $('[data-fnd]').onclick = () => { F.found = true; cur = [...P.levels].sort((a, b) => a.elev - b.elev)[0].id; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() };
   document.querySelectorAll('[data-lv]').forEach(d => d.onclick = () => { F.found = false; cur = d.dataset.lv; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() });
@@ -801,7 +801,7 @@ function renderSide() {
   $('#addLy').onclick = () => { const id = uid('Y'); edit('Layer added.', () => { P.layers.push({ id, name: 'Layer ' + P.layers.length, color: ['#f87171', '#60a5fa', '#e879f9', '#22d3ee', '#4ade80', '#facc15'][P.layers.length % 6], on: true, lock: false }); P.curLayer = id }) };
 }
 function field(lbl, key, val, opt = {}) { return `<label class="f">${esc(lbl)}${opt.sel ? `<select data-k="${key}">${opt.sel.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : `<input data-k="${key}" value="${esc(val)}" inputmode="${opt.text ? 'text' : 'decimal'}" ${opt.ph ? `placeholder="${esc(opt.ph)}"` : ''}>`}</label>` }
-const HELP = `<details><summary>How to draw</summary><p class="note">Pick a tool from the bar above the plan or the rail on the left, or just start typing a command and press Enter or Space. Click points on the plan, or type them: a length (in the direction of the cursor), @dx,dy, @length&lt;angle, or #x,y for an exact position. Enter or right-click finishes; Enter on an empty line repeats the last command; Esc cancels. Modify tools work on what is selected — select first, or start the tool and pick objects, then press Enter. Drag left-to-right for a window selection (only objects fully inside), right-to-left for a crossing selection (anything it touches). Drag a blue grip to stretch. Closed shapes (rectangles, closed polylines, polygons, circles, ellipses) can be filled with a material — concrete, timber, steel, earth and more — from their properties. Import drawings, on the top bar, builds the walls, doors and windows from a PDF drawing set exported from AutoCAD or Revit: it finds the floor plans, works out each one's scale from its dimensions, puts each block in its place using the overall plan, builds a named open area (such as OPEN AREA) as concrete paving with its ramps and the walkway around it, and takes the wall height and floor level from the sections. Untick anything you don't want before pressing Build it, then check the walls against the faint drawing underneath (hide it under Drawing settings) and fix what it missed with the drawing tools. Click Foundations under the storeys to see the footings worked out from the ground floor walls and columns, change their sizes, and get excavation and concrete quantities. Ctrl+C / Ctrl+V copy and paste at the cursor, Ctrl+A selects everything on the storey. F3 object snaps, F8 ortho, F9 grid snap, F10 polar (15° steps). Move around: drag with the wheel button, right button or two fingers; scroll or pinch to zoom. In 3D, scrolling zooms towards the pointer, the + and − buttons zoom, and double-clicking a spot turns the view around it and moves in closer.</p></details>
+const HELP = `<details><summary>How to draw</summary><p class="note">Pick a tool from the bar above the plan or the rail on the left, or just start typing a command and press Enter or Space. Click points on the plan, or type them: a length (in the direction of the cursor), @dx,dy, @length&lt;angle, or #x,y for an exact position. Enter or right-click finishes; Enter on an empty line repeats the last command; Esc cancels. Modify tools work on what is selected — select first, or start the tool and pick objects, then press Enter. Drag left-to-right for a window selection (only objects fully inside), right-to-left for a crossing selection (anything it touches). Drag a blue grip to stretch. Closed shapes (rectangles, closed polylines, polygons, circles, ellipses) can be filled with a material — concrete, timber, steel, earth and more — from their properties. Import drawings, on the top bar, builds the walls, doors and windows from a PDF drawing set exported from AutoCAD or Revit: it finds the floor plans, works out each one's scale from its dimensions, puts each block in its place using the overall plan, builds a named open area (such as OPEN AREA) as concrete paving with its ramps and the walkway around it, and takes the wall height and floor level from the sections. It then lines up the foundation plans, roof plan, details and door and window legends with the floor plans, and adds the footing sizes, columns, roof outline, corridor level, handrails and real opening sizes they show; the import window lists what each sheet added. Untick anything you don't want before pressing Build it, then check the walls against the faint drawing underneath (hide it under Drawing settings) and fix what it missed with the drawing tools. Click Foundations under the storeys to see the footings worked out from the ground floor walls and columns, change their sizes, and get excavation and concrete quantities. Ctrl+C / Ctrl+V copy and paste at the cursor, Ctrl+A selects everything on the storey. F3 object snaps, F8 ortho, F9 grid snap, F10 polar (15° steps). Move around: drag with the wheel button, right button or two fingers; scroll or pinch to zoom. In 3D, scrolling zooms towards the pointer, the + and − buttons zoom, and double-clicking a spot turns the view around it and moves in closer.</p></details>
 <details><summary>Command list</summary><p class="note mono" style="line-height:1.7">L line · PL polyline · REC rectangle · C circle · A arc · POL polygon · EL ellipse · SPL spline · H hatch · T text · DLI linear dim · DAL aligned dim<br>M move · CO copy · RO rotate · MI mirror · SC scale · O offset · TR trim · EX extend · F fillet · AR array · X explode · E erase · MA match properties<br>B make block · I insert block · PLOT print to PDF / DXF export &amp; import<br>W wall · RM room · DR door · WN window · COL column · DI distance · LA layers · Z zoom all · U undo</p></details>`;
 function draftProps(e) {
   const lyrs = P.layers.map(l => [l.id, l.name]), base = field('Layer', 'layer', e.layer || '0', { sel: lyrs }) + `<div class="g2">${field('Colour', 'color', e.color || '', { sel: COLORS })}${e.k === 'text' || e.k === 'hatch' || e.k === 'dim' ? '' : field('Linetype', 'lt', e.lt || 'cont', { sel: Object.entries(LTYPES).map(([k, v]) => [k, v[0]]) })}</div>`
@@ -868,7 +868,7 @@ function renderProps() {
     <p></p><button class="b" id="del" style="width:100%">Delete wall</button>`;
   } else if (s.k === 'open') {
     const w = P.walls.find(x => x.id === el.wall);
-    h = `<h3>${el.kind === 'door' ? 'Door' : 'Window'}</h3>${field('Kind', 'kind', el.kind, { sel: [['door', 'Door'], ['window', 'Window']] })}
+    h = `<h3>${el.kind === 'door' ? 'Door' : 'Window'}${el.mark ? ' ' + esc(el.mark) : ''}</h3>${field('Kind', 'kind', el.kind, { sel: [['door', 'Door'], ['window', 'Window']] })}
     <div class="g2">${field('Width (m)', 'w', el.w)}${field('Height (m)', 'h', el.h)}</div><div class="g2">${field('Sill (m)', 'sill', el.sill)}${field('Centre from wall start', 'off', nf(el.off, 3).replace(/,/g, ''))}</div>
     <p class="note">Wall is ${nf(wallLen(w))} m long.</p><button class="b" id="del" style="width:100%">Delete</button>`;
   } else if (s.k === 'col') {
@@ -890,7 +890,10 @@ function copyStorey() { const lvs = [...P.levels].sort((a, b) => a.elev - b.elev
 function setProp(k, v) {
   const num = parseFloat(String(v).replace(/[^0-9.\-]/g, '')), s = one(), el = find(s), lv = level(P, cur);
   const ok = (x, lo, hi) => isFinite(x) && x >= lo && x <= hi;
-  if (s?.k === 'pave' && el && ['pvName', 'pvTop', 'pvT', 'rpLow', 'rpHigh'].includes(k)) {
+  if (s?.k === 'pave' && el && ['pvName', 'pvTop', 'pvT', 'rpLow', 'rpHigh', 'rfBase', 'rfUp', 'rlH'].includes(k)) {
+    if (k === 'rfBase' && ok(num, -20, 50)) return edit('Level set.', () => el.base = num);
+    if (k === 'rfUp' && ok(num, 0, 3)) return edit('Upstand set.', () => el.up = num);
+    if (k === 'rlH' && ok(num, 0.3, 2)) return edit('Handrail height set.', () => el.h = num);
     if (k === 'pvName') return edit('Paving renamed.', () => el.name = String(v).trim());
     if (k === 'pvT' && ok(num, 0.05, 1)) return edit('Slab thickness set.', () => el.t = num);
     if (k === 'pvTop' && ok(num, -20, 50)) return edit('Paving level set.', () => el.top = num);
@@ -1225,6 +1228,7 @@ const rampSlope = a => { const run = D((a.pts[2][0] + a.pts[3][0] - a.pts[0][0] 
 const paveArea = a => polyArea(a.pts) - (a.hole ? polyArea(a.hole) : 0);
 function drawPave() {
   for (const a of P.pave) { if (a.lv !== cur) continue; const sel = isSel('pave', a.id), hv = !PLOT && hover?.k === 'pave' && hover.id === a.id;
+    if (a.kind === 'roof' || a.kind === 'rail') { const roof = a.kind === 'roof'; cx.setLineDash(roof ? [10, 6] : []); cx.strokeStyle = PLOT ? '#000000' : sel || hv ? '#fbbf24' : roof ? '#a78bfa' : '#5eead4'; cx.lineWidth = PLOT ? 0.35 * U() : sel ? 2.5 : 1.5; for (const r of [a.pts, a.hole].filter(Boolean)) { path(r, !roof); cx.stroke() } cx.setLineDash([]); continue }
     cx.beginPath(); for (const ring of [a.pts, a.hole].filter(Boolean)) ring.forEach((p, i) => { const [x, y] = W2S(p[0], p[1]); i ? cx.lineTo(x, y) : cx.moveTo(x, y) }), cx.closePath();
     cx.fillStyle = PLOT ? (a.kind === 'ramp' ? '#e5e5e5' : '#f2f2f2') : sel ? '#4a3b17' : a.kind === 'ramp' ? (hv ? '#3b4a60' : '#334155') : (hv ? '#273449' : '#1c2636'); cx.fill('evenodd');
     cx.strokeStyle = PLOT ? '#000000' : sel ? '#fbbf24' : '#64748b'; cx.lineWidth = PLOT ? 0.35 * U() : sel ? 2 : 1; cx.stroke();
@@ -1239,8 +1243,17 @@ function drawPave() {
       if (!a.hole) { const [sx, sy] = W2S((x0 + x1) / 2, (y0 + y1) / 2); cx.fillStyle = '#94a3b8'; cx.font = '600 12px Inter, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText((a.name || 'Paving') + ' · ' + nf(a.top) + ' m', sx, sy) } }
   }
 }
+// three.js needs the hole wound the opposite way to the outline, or its inside faces vanish
+const wind = r => r.reduce((s, [x, y], i) => { const [x2, y2] = r[(i + 1) % r.length]; return s + x * y2 - x2 * y }, 0) > 0;
+const holeIn = a => { const h = a.hole.map(p => new THREE.Vector2(p[0], -p[1])); return new THREE.Path(wind(a.hole) === wind(a.pts) ? h.reverse() : h) };
 function paveMeshes(add, base) {
   for (const a of P.pave) { const lv = level(P, a.lv); if (!lv) continue; const b = lv.elev, mat = isSel('pave', a.id) ? M.sel : M.pave, t = a.t || 0.15;
+    const bar = (p, q, w, h, y, m) => { const L = D(q[0] - p[0], q[1] - p[1]); add(new THREE.BoxGeometry(L + (h > 0.1 ? w : 0), h, w), m, (p[0] + q[0]) / 2, y + h / 2, (p[1] + q[1]) / 2, -Math.atan2(q[1] - p[1], q[0] - p[0]), { k: 'pave', id: a.id }) };
+    if (a.kind === 'rail') { const m = isSel('pave', a.id) ? M.sel : M.frame, [p, q] = a.pts, L = D(q[0] - p[0], q[1] - p[1]), n = Math.max(1, Math.round(L / 1.8)); for (const k of [1 / 3, 2 / 3, 1]) bar(p, q, 0.04, 0.04, b + a.base + a.h * k - 0.04, m);
+      for (let i = 0; i <= n; i++) add(new THREE.BoxGeometry(0.05, a.h, 0.05), m, p[0] + (q[0] - p[0]) * i / n, b + a.base + a.h / 2, p[1] + (q[1] - p[1]) * i / n, 0, { k: 'pave', id: a.id }); continue }
+    if (a.kind === 'roof') { if (!v3s.roof || v3s.cut) continue; const m = isSel('pave', a.id) ? M.sel : M.roof, sh = new THREE.Shape(a.pts.map(p => new THREE.Vector2(p[0], -p[1]))); if (a.hole) sh.holes.push(holeIn(a));
+      const g = new THREE.ExtrudeGeometry(sh, { depth: t, bevelEnabled: false }); g.rotateX(-Math.PI / 2); add(g, m, 0, b + a.base, 0, 0, { k: 'pave', id: a.id });
+      if (a.up > 0.02) for (const [r, s] of [[a.pts, 1], [a.hole, -1]]) if (r) { const c = ringIn(r, 0.075 * s); c.forEach((p, i) => bar(p, c[(i + 1) % c.length], 0.15, a.up, b + a.base + t, isSel('pave', a.id) ? M.sel : M.render)) } continue }
     if (a.kind === 'ramp') {
       const h = [a.low, a.low, a.high, a.high], v = [];
       for (let i = 0; i < 4; i++) v.push([a.pts[i][0], b + h[i], a.pts[i][1]]); for (let i = 0; i < 4; i++) v.push([a.pts[i][0], b + Math.min(a.low, a.high) - t, a.pts[i][1]]);
@@ -1249,14 +1262,20 @@ function paveMeshes(add, base) {
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
       const m = add(g, mat, 0, 0, 0, 0, { k: 'pave', id: a.id }); m.material = mat.clone(); m.material.side = THREE.DoubleSide;
     } else {
-      const sh = new THREE.Shape(a.pts.map(p => new THREE.Vector2(p[0], -p[1]))); if (a.hole) sh.holes.push(new THREE.Path(a.hole.map(p => new THREE.Vector2(p[0], -p[1]))));
+      const sh = new THREE.Shape(a.pts.map(p => new THREE.Vector2(p[0], -p[1]))); if (a.hole) sh.holes.push(holeIn(a));
       // solid down to the ground, so a raised walkway shows its edge instead of a gap
       const dep = Math.max(t, a.top - foundSet(P).gl), g = new THREE.ExtrudeGeometry(sh, { depth: dep, bevelEnabled: false }); g.rotateX(-Math.PI / 2);
       add(g, mat, 0, b + a.top - dep, 0, 0, { k: 'pave', id: a.id });
     }
   }
 }
+// a closed ring moved in (or out, for a hole) by d, square corners kept
+function ringIn(r, d) { const n = r.length, A = r.reduce((s, [x, y], i) => { const [x2, y2] = r[(i + 1) % n]; return s + x * y2 - x2 * y }, 0) > 0 ? 1 : -1, off = r.map((p, i) => { const q = r[(i + 1) % n], L = D(q[0] - p[0], q[1] - p[1]) || 1; return [-(q[1] - p[1]) / L * d * A, (q[0] - p[0]) / L * d * A] }); return r.map((p, i) => { const a = off[(i - 1 + n) % n], b = off[i]; return Math.abs(a[0] * b[1] - a[1] * b[0]) < 1e-9 ? [p[0] + b[0], p[1] + b[1]] : [p[0] + a[0] + b[0], p[1] + a[1] + b[1]] }) }
+const ringLen = r => r ? r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + D(q[0] - p[0], q[1] - p[1]) }, 0) : 0;
 function paveProps(el) {
+  if (el.kind === 'roof') { const A = paveArea(el), g = ringLen(el.pts) + ringLen(el.hole); return `<h3>Roof slab</h3><div class="g2">${field('Underside above floor (m)', 'rfBase', el.base)}${field('Thickness (m)', 'pvT', el.t)}</div>${field('Upstand height (m)', 'rfUp', el.up ?? 0)}
+    <div class="qty"><span>Area</span><b>${nf(A)} m²</b><span>Slab concrete</span><b>${nf(A * el.t)} m³</b><span>Upstand length</span><b>${nf(el.up ? g : 0)} m</b></div><p></p><button class="b" id="del" style="width:100%">Delete roof slab</button>` }
+  if (el.kind === 'rail') return `<h3>Handrail</h3><div class="g2">${field('Base level (m)', 'rfBase', el.base)}${field('Height (m)', 'rlH', el.h)}</div><div class="qty"><span>Length</span><b>${nf(D(el.pts[1][0] - el.pts[0][0], el.pts[1][1] - el.pts[0][1]))} m</b></div><p></p><button class="b" id="del" style="width:100%">Delete handrail</button>`;
   if (el.kind === 'ramp') { const sl = rampSlope(el);
     return `<h3>Ramp</h3><div class="g2">${field('Bottom level (m)', 'rpLow', el.low)}${field('Top level (m)', 'rpHigh', el.high)}</div>${field('Slab thickness (m)', 'pvT', el.t ?? 0.15)}
     <div class="qty"><span>Width</span><b>${nf(el.w ?? 0)} m</b><span>Length</span><b>${nf(sl.run)} m</b><span>Rise</span><b>${nf(sl.rise)} m</b><span>Slope</span><b>${sl.n ? '1:' + nf(sl.n, 1) : 'flat'}</b><span>Concrete</span><b>${nf(polyArea(el.pts) * (el.t ?? 0.15))} m³</b></div>
@@ -1319,7 +1338,9 @@ function showImport(file, pdf, R) {
     ${none ? '' : `<div class="g2"><label class="f">Wall height (m)<input id="impH" value="${L.height ? r3(L.height) : 3}" inputmode="decimal"></label><label class="f">Floor above ground (m)<input id="impG" value="${L.floor ? r3(L.floor) : 0.15}" inputmode="decimal"></label></div>
     ${L.height || L.floor ? `<details><summary>Where these came from</summary><p class="note">Read from the sections: floor level ${L.floor != null ? r3(L.floor) + ' m' : 'not found'}, top of wall ${L.bos != null ? r3(L.bos) + ' m' : 'not found'}. Change them if the drawings say otherwise.</p></details>` : ''}
     ${(R.areas || []).map((A, i) => `<label class="f" style="display:flex;gap:8px;align-items:flex-start;text-transform:none"><input type="checkbox" data-ar="${i}" checked style="width:auto;margin-top:3px"><span><b>${esc(A.name)}</b><br><span class="note">${nf(A.rect.x1 - A.rect.x0, 1)} × ${nf(A.rect.z1 - A.rect.z0, 1)} m concrete${A.ramps.length ? ' with ' + A.ramps.length + ' ramp' + (A.ramps.length > 1 ? 's' : '') : ''}, and the walkway between it and the blocks</span></span></label>`).join('')}
-    ${(R.areas || []).length ? `<details><summary>How the open area's levels are set</summary><p class="note">The open area is put at ground level. The walkway around it is raised by the height its ramps climb (ramp length ÷ 12, the usual slope), up towards the floor. Click the paving or a ramp afterwards to change its levels or thickness.</p></details>` : ''}
+    ${(R.areas || []).length ? `<details><summary>How the open area's levels are set</summary><p class="note">The open area is put at ground level. The walkway around it is put at the corridor level written on the details. If there isn't one, it is raised by the height its ramps climb (ramp length ÷ 12, the usual slope). Click the paving or a ramp afterwards to change its levels or thickness.</p></details>` : ''}
+    ${R.fused?.roof ? `<label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impR" checked style="width:auto">Use the roof from the roof plan</label>` : ''}
+    ${R.fused?.report?.length ? `<details open><summary>What the other sheets added</summary><ul class="note" style="margin:6px 0 0;padding-left:18px">${R.fused.report.map(q => `<li>${esc(q.t)}${q.sheets.length ? ' (sheet' + (q.sheets.length > 1 ? 's ' : ' ') + q.sheets.join(', ') + ')' : ''}</li>`).join('')}</ul></details>` : ''}
     <label class="f">Put it in<select id="impTo"><option value="new">A new project</option><option value="here">This storey of this project</option></select></label>
     <label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impU" checked style="width:auto">Show the drawings faintly under the walls</label>
     <button class="b p" id="impGo" style="width:100%">Build it</button><p></p>`}<button class="b" id="mClose" style="width:100%">Close</button>`;
@@ -1331,31 +1352,37 @@ function showImport(file, pdf, R) {
     const H = parseFloat($('#impH').value), G = parseFloat($('#impG').value); if (!(H >= 1.5 && H <= 20)) return toast('Please enter a sensible wall height'); if (!(G >= 0 && G <= 5)) return toast('Please enter a sensible floor height above ground');
     const btn = $('#impGo'); btn.disabled = true; btn.textContent = 'Building…';
     const areas = (R.areas || []).filter((_, i) => document.querySelector(`#mcard [data-ar="${i}"]`)?.checked);
-    try { await buildFromImport(file, pdf, chosen, { H, G, areas, to: $('#impTo').value, under: $('#impU').checked }) } catch (e) { console.error(e); toast('Could not build it: ' + (e.message || e)); btn.disabled = false; btn.textContent = 'Build it'; return }
+    try { await buildFromImport(file, pdf, chosen, { H, G, areas, fused: R.fused, roof: $('#impR') ? $('#impR').checked : false, to: $('#impTo').value, under: $('#impU').checked }) } catch (e) { console.error(e); toast('Could not build it: ' + (e.message || e)); btn.disabled = false; btn.textContent = 'Build it'; return }
     closeModal();
   };
 }
 async function buildFromImport(file, pdf, chosen, o) {
-  const B = toProject(chosen, { areas: o.areas }), name = file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
+  const B = toProject(chosen, { areas: o.areas, fused: o.fused }), F0 = B.found || {}, FS = { ...(F0.fw ? { fw: F0.fw } : {}), ...(F0.fd ? { fd: F0.fd, pd: F0.pd } : {}), ...(F0.pw ? { pw: F0.pw } : {}), ...(F0.depth ? { depth: F0.depth } : {}) }, name = file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
   const fill = (lv) => {
     const ids = {};
-    for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv, x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t }) }
+    for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv, x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t, ...(w.foot != null ? { foot: w.foot } : {}) }) }
     for (const q of B.openings) if (ids[q.wall]) P.openings.push({ ...q, id: uid('O'), wall: ids[q.wall] });
-    for (const A of B.areas || []) { const low = -o.G, rise = Math.min(A.rise, o.G), high = r3(low + rise);
+    for (const c of B.columns || []) P.columns.push({ id: uid('C'), lv, x: c.x, y: c.y, s: c.s });
+    const pv = q => P.pave.push({ id: uid('A'), lv, ...q });
+    if (B.roof && o.roof) { pv({ kind: 'roof', name: 'Roof slab', pts: B.roof.pts, hole: B.roof.hole || undefined, base: o.H, t: B.roof.t || 0.15, up: B.roof.up || 0 }); P.settings.roofSlab = false }
+    for (const f of B.foyers || []) pv({ kind: 'paving', name: f.name.charAt(0) + f.name.slice(1).toLowerCase(), pts: [[f.x0, f.z0], [f.x1, f.z0], [f.x1, f.z1], [f.x0, f.z1]].map(p => p.map(r3)), top: 0, t: P.settings.slabT || 0.15 });
+    for (const A of B.areas || []) { const low = -o.G, rise = Math.min(B.corridor ?? A.rise, o.G), high = r3(low + rise);
+      for (const q of A.rails || []) pv({ kind: 'rail', name: 'Handrail', pts: q, base: high, h: 0.9 });
       P.pave.push({ id: uid('A'), lv, kind: 'paving', name: A.name.charAt(0) + A.name.slice(1).toLowerCase(), pts: A.pts, top: r3(low), t: A.t });
       if (A.walk) P.pave.push({ id: uid('A'), lv, kind: 'paving', name: 'Walkway', pts: A.walk.pts, hole: A.walk.hole, top: high, t: A.t });
+      for (const q of A.strips || []) pv({ kind: 'paving', name: 'Covered way', pts: q, top: high, t: A.t });
       for (const r of A.ramps) P.pave.push({ id: uid('A'), lv, kind: 'ramp', pts: r.pts, w: r.w, low: r3(low), high, t: A.t }) }
     for (const l of B.labels) P.draft.push({ id: uid('D'), lv, layer: 'anno', k: 'text', x: l.x, y: l.y, s: l.s, h: 0.8, rot: 0 });
   };
   if (o.to === 'new') { cloudSave(); P = norm(newProject(name || 'Imported drawings')); cur = P.levels[0].id; S = []; undoS = []; redoS = []; fitted = false;
-    P.levels[0].height = o.H; P.found = { ...(P.found || {}), gl: -o.G }; fill(cur); P.updated = Date.now(); changed() }
-  else edit('Drawings imported.', () => { const lv = level(P, cur); lv.height = o.H; P.found = { ...(P.found || {}), gl: -o.G }; fill(cur) });
+    P.levels[0].height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fill(cur); P.updated = Date.now(); changed() }
+  else edit('Drawings imported.', () => { const lv = level(P, cur); lv.height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fill(cur) });
   UNDER = [];
   if (o.under) for (const u of B.under) { try { UNDER.push({ ...u, img: await underImage(pdf, u.sheet, u.box) }) } catch (e) { console.warn(e) } }
   UNDER.lv = cur; F.under = o.under;
   fitPlan(); renderProps();
   const n = B.openings.filter(q => q.kind === 'door').length, nr = (B.areas || []).reduce((t, A) => t + A.ramps.length, 0);
-  toast(chosen.length + ' building' + (chosen.length > 1 ? 's' : '') + ' built: ' + B.walls.length + ' walls, ' + n + ' doors, ' + (B.openings.length - n) + ' windows' + ((B.areas || []).length ? ', ' + B.areas.length + ' open area' + (nr ? ' with ' + nr + ' ramps' : '') : ''));
+  toast(chosen.length + ' building' + (chosen.length > 1 ? 's' : '') + ' built: ' + B.walls.length + ' walls, ' + n + ' doors, ' + (B.openings.length - n) + ' windows' + (B.columns?.length ? ', ' + B.columns.length + ' columns' : '') + ((B.areas || []).length ? ', ' + B.areas.length + ' open area' + (nr ? ' with ' + nr + ' ramps' : '') : ''));
   log('Built from ' + file.name + '. Check the walls against the faint drawing underneath and fix anything it missed with the drawing tools.');
 }
 document.querySelectorAll('[data-act=imp]').forEach(b => b.onclick = () => $('#fPdf').click());

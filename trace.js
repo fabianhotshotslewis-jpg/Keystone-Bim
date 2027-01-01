@@ -10,13 +10,14 @@ export async function extract(page, OPS) {
   const vp = page.getViewport({ scale: 1 }); const VT = vp.transform;
   const ol = await page.getOperatorList();
   let ctm = [1, 0, 0, 1, 0, 0], lw = 1, col = '#000000'; const stack = [];
-  let path = [], curves = []; const segs = [], arcs = [];
+  let path = [], curves = [], fcol = '#000000'; const segs = [], arcs = [], fills = [];
   const S = { [OPS.stroke]: 1, [OPS.closeStroke]: 1, [OPS.fillStroke]: 1, [OPS.eoFillStroke]: 1, [OPS.closeFillStroke]: 1, [OPS.closeEOFillStroke]: 1 };
   const F = { [OPS.fill]: 1, [OPS.eoFill]: 1, [OPS.endPath]: 1 };
   for (let i = 0; i < ol.fnArray.length; i++) {
     const fn = ol.fnArray[i], a = ol.argsArray[i];
     if (fn === OPS.save) stack.push([ctm, lw, col]);
     else if (fn === OPS.restore) { const s = stack.pop(); if (s) [ctm, lw, col] = s }
+    else if (fn === OPS.setFillRGBColor) fcol = typeof a[0] === 'string' ? a[0] : '#' + [a[0], a[1], a[2]].map(v => Math.round(v > 1 ? v : v * 255).toString(16).padStart(2, '0')).join('')
     else if (fn === OPS.setStrokeRGBColor) col = typeof a[0] === 'string' ? a[0] : '#' + [a[0], a[1], a[2]].map(v => Math.round(v > 1 ? v : v * 255).toString(16).padStart(2, '0')).join('')
     else if (fn === OPS.transform) ctm = mul(ctm, a);
     else if (fn === OPS.paintFormXObjectBegin) { stack.push([ctm, lw, col]); if (a && a[0]) ctm = mul(ctm, a[0]) }
@@ -41,9 +42,9 @@ export async function extract(page, OPS) {
       for (const s of path) segs.push({ x0: s[0][0], y0: s[0][1], x1: s[1][0], y1: s[1][1], w: Math.round(w * 100) / 100, c: col });
       for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) });
       path = []; curves = [] }
-    else if (F[fn]) { path = []; curves = [] }
+    else if (F[fn]) { if (fn !== OPS.endPath && path.length >= 3 && path.length <= 400) { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const g of path) for (const q of g) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]) } fills.push({ x0, y0, x1, y1, c: fcol, n: path.length }) } path = []; curves = [] }
   }
-  return { segs, arcs };
+  return { segs, arcs, fills };
 }
 
 // Line weights inside a box, heaviest first, with how much line each carries (in metres) — the wall weight is usually the heaviest busy one.
