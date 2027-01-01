@@ -315,6 +315,7 @@ function extents() {
   if (F.view) { const d = viewData(); return d && (d.bb ? d.bb : [d.u0 - 3.2, -d.z1 - 1.2, d.u1 + 6.4, -d.z0 + 2]) }
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; const add = b => { if (!b) return; x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]) };
   for (const w of P.walls) if (w.lv === cur) add([Math.min(w.x1, w.x2) - w.t, Math.min(w.y1, w.y2) - w.t, Math.max(w.x1, w.x2) + w.t, Math.max(w.y1, w.y2) + w.t]); for (const c of P.columns) if (c.lv === cur) add(bboxOf({ k: 'col', id: c.id })); for (const d of P.draft) if (visible(d)) add(bboxOf({ k: 'd', id: d.id }));
+  if (F.found) { const FD = foundations(P); for (const t of FD.strips) { const h = t.fw / 2 + 0.3; add([Math.min(t.ax, t.bx) - h, Math.min(t.ay, t.by) - h, Math.max(t.ax, t.bx) + h, Math.max(t.ay, t.by) + h]) } for (const p of FD.pads) { const h = p.pw / 2; add([p.c.x - h, p.c.y - h - 0.6, p.c.x + h + 1, p.c.y + h]) } } // whole footings and their marks
   return isFinite(x0) ? [x0, y0, x1, y1] : null;
 }
 function fitPlan() {
@@ -371,12 +372,15 @@ function drawPlan() {
     cx.strokeStyle = crossing ? '#4ade80' : '#38bdf8'; cx.lineWidth = 1.5; cx.setLineDash(crossing ? [6, 4] : []); cx.strokeRect(ax, ay, bx - ax, by - ay); cx.setLineDash([]) }
 }
 function drawFootings() {
-  const FD = foundations(P), dash = PLOT ? [2 * U(), 1.2 * U()] : [6, 4], conc = PLOT ? '#000000' : '#94a3b8';
+  const FD = foundations(P), dash = PLOT ? [2.6 * U(), 1.5 * U()] : [9, 6], face = PLOT ? '#ffffff' : '#1e293b';
   const rect = (ax, ay, bx, by, ux, uy, hw) => { const nx = -uy * hw, ny = ux * hw; return [[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]] };
   const lab = (x, y, t, a = 0) => { const [sx, sy] = W2S(x, y), hp = PLOT ? 2.2 * U() : 11; cx.save(); cx.translate(sx, sy); if (a > Math.PI / 2 || a < -Math.PI / 2) a += Math.PI; cx.rotate(a); cx.font = `600 ${hp}px Inter, sans-serif`; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillStyle = PLOT ? '#000' : '#fbbf24'; cx.fillText(t, 0, 0); cx.restore() };
-  for (const t of FD.strips) { const pts = rect(t.ax, t.ay, t.bx, t.by, t.ux, t.uy, t.fw / 2); if (!PLOT) { cx.fillStyle = '#1e293b'; path(pts); cx.fill() } drawFill(pts, 'dots', 0.6, conc); cx.setLineDash(dash); cx.strokeStyle = isSel('wall', t.w.id) ? '#fbbf24' : PLOT ? '#000' : '#cbd5e1'; cx.lineWidth = PLOT ? 0.35 * U() : 1.2; path(pts); cx.stroke(); cx.setLineDash([]) }
+  // dashed outlines only: every edge first, then the faces over them, so footings that meet share one outline
+  const lay = L => { cx.setLineDash(dash); cx.lineWidth = (PLOT ? 0.35 * U() : 1.3) * 2; for (const [pts, on, ends] of L) { cx.strokeStyle = on ? '#fbbf24' : PLOT ? '#000' : '#cbd5e1'; if (!ends) { path(pts); cx.stroke(); continue } for (const [a, b] of [[0, 1], [3, 2], ...(ends[0] ? [[0, 3]] : []), ...(ends[1] ? [[1, 2]] : [])]) { path([pts[a], pts[b]], true); cx.stroke() } } cx.setLineDash([]); cx.fillStyle = face; for (const [pts] of L) { path(pts); cx.fill() } };
+  // the end of a footing is only drawn where it runs into no other, or two dashed lines would lie on each other and look solid
+  const SR = FD.strips.map(t => rect(t.ax, t.ay, t.bx, t.by, t.ux, t.uy, t.fw / 2)), free = (t, x, y) => !FD.strips.some((q, i) => q !== t && inPoly({ x, y }, SR[i])); lay(FD.strips.map((t, i) => [SR[i], isSel('wall', t.w.id), [free(t, t.ax + t.ux * 0.03, t.ay + t.uy * 0.03), free(t, t.bx - t.ux * 0.03, t.by - t.uy * 0.03)]]));
   for (const a of P.pave) if (a.kind === 'beam' && a.ground && a.lv === cur) { cx.setLineDash(dash); cx.strokeStyle = isSel('pave', a.id) ? '#fbbf24' : PLOT ? '#000' : '#38bdf8'; cx.lineWidth = PLOT ? 0.35 * U() : 1.5; path(beamPts(a)); cx.stroke(); cx.setLineDash([]) }
-  for (const p of FD.pads) { const h = p.pw / 2, pts = [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]]; if (!PLOT) { cx.fillStyle = '#1e293b'; path(pts); cx.fill() } drawFill(pts, 'dots', 0.6, conc); cx.setLineDash(dash); cx.strokeStyle = isSel('col', p.c.id) ? '#fbbf24' : PLOT ? '#000' : '#cbd5e1'; cx.lineWidth = PLOT ? 0.35 * U() : 1.2; path(pts); cx.stroke(); cx.setLineDash([]) }
+  lay(FD.pads.map(p => { const h = p.pw / 2; return [[[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]], isSel('col', p.c.id)] }));
   F._labels = () => { for (const t of FD.strips) if (D(t.bx - t.ax, t.by - t.ay) * cam.s > 70) { const o = t.fw / 2 + 0.25; lab((t.ax + t.bx) / 2 - t.uy * o, (t.ay + t.by) / 2 + t.ux * o, t.mark, Math.atan2(t.uy, t.ux)) } for (const p of FD.pads) lab(p.c.x + p.pw / 2 + 0.3, p.c.y - p.pw / 2 - 0.2, p.mark) };
 }
 const twoLeaf = o => o.st === 'double' || !o.st && o.w > 1.5;
