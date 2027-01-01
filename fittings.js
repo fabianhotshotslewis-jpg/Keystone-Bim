@@ -93,5 +93,5 @@ export function fittings(data, items, b, wallW = 1) {
     let z = best.filter(k => rng(k.up - k.lo, 0.5, 1.9)).sort((p, k) => (p.up - p.lo) - (k.up - k.lo))[0]; if (!z) { const i = rw >= rh ? 0 : 1, u0 = q[i], u1 = q[i + 2], hi = door ? door[i] < (u0 + u1) / 2 : true, w = Math.min(u1 - u0, Math.max(0.8, Math.min(1, (u1 - u0) / 2))); z = { i, lo: hi ? u1 - w : u0, up: hi ? u1 : u0 + w, hi, open: 1 } }
     const box = z.i ? [q[0], z.lo, q[2], z.up] : [z.lo, q[1], z.up, q[3]]; if (out.some(o => o.k === 'shower' && Math.abs(o.x - (box[0] + box[2]) / 2) < 0.4 && Math.abs(o.y - (box[1] + box[3]) / 2) < 0.4)) continue;
     out.push({ k: 'shower', x: r3((box[0] + box[2]) / 2), y: r3((box[1] + box[3]) / 2), r: z.i ? (z.hi ? 3 : 1) : (z.hi ? 2 : 0), w: r3(z.i ? box[2] - box[0] : box[3] - box[1]), d: r3(z.up - z.lo), h: 2.1 }) }
-  return out;
+  out.KC = KC; return out;
 }

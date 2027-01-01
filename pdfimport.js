@@ -2,6 +2,7 @@
 // Reads every sheet's title, finds the floor plans, works out each one's real scale from its own dimensions,
 // finds the walls (heavy lines), windows (light lines in line with walls), doors and other openings, splits a
 // sheet into buildings, and places each building on the site by matching its room names with the overall plan.
+import { gridSet } from './gridset.js';
 import { weights, autoWeight, detect, findScale, readLevels, textItems, printedScale, parseLen } from './trace.js';
 import { extract, pageOf, rawOf, ROLE, mainViews, titles, share } from './views.js';
 import { fittings } from './fittings.js';
@@ -37,7 +38,7 @@ export async function readSet(pdf, OPS, progress = () => { }) {
   // no overall plan, but one plan that holds the ground floor: that plan is the site
   let site = plans.find(s => s.site); if (!site) { const g = plans.filter(s => s._data && (s.buildings || []).some(b => !(b.floor > 0))), up = plans.filter(s => s._data && !g.includes(s)); if (g.length === 1 || g.length && !up.length && false) { site = g[0]; site.self = true; for (const b of site.buildings) b.place = b.floor > 0 ? null : { rot: 0, dx: 0, dz: 0, e: 0, n: 0, by: 'its own sheet' } } }
   const areas = site ? findAreas(site) : [];
-  const R = { sheets, plans, levels, areas, J };
+  const R = { sheets, plans, levels, areas, J }, grid1 = !J && !plans.some(s => s.site && !s.self) ? await gridSet(pdf, OPS, progress).catch(e => { console.warn('grid', e); return null }) : null;
   try { await fuse(pdf, OPS, R, analyse, progress) } catch (e) { console.warn('fuse', e) }
   if (J) { await finishJoin(J, R, async s => extract(await pageOf(pdf, s), OPS)); const LA = J.LS; J.A.LL = [J.A.place.dx, J.A.place.dz]; const guess = []; for (const b of [J.A, J.S, J.C]) for (const t of b?.tags || []) if (t.s[0] === 'W' && R.fused && !R.fused.sizes[t.s]) { R.fused.sizes[t.s] = J.more?.win?.[t.s] ? { ...J.more.win[t.s], from: 0 } : { w: 0.9, h: 1, sill: 1, from: 0 }; if (!J.more?.win?.[t.s]) guess.push(t.s) } for (const b of [J.A, J.S, J.C]) if (b) { b.place = { ...b.place, dx: 0, dz: 0 }; trimWalls(b, b === J.C ? J.LU : LA); settleOpenings(b, R.fused?.sizes || {}, b === J.C ? J.LU : LA) } ownFeet(J); J.site.site = false; R.levels = { ...(R.levels || {}), ...J.levels }; R.fused.fix = outfit(J, sheets); R.fused.join = { columns: J.columns, ...buildJoin(J) }; const say = (t, q) => R.fused.report.push({ t, sheets: q }), nm = { L: J.LB, U: J.UB }, q = R.fused.steel ||= { beams: {}, from: [] };
     for (const k of ['L', 'U']) if (J.sizes[k]) { const b = beamSteel(sheets, ...J.sizes[k]); if (b) q.beams['Roof beam ' + J.sizes[k].map(v => Math.round(v * 1000)).join(' × ')] = { m: b.m, l: b.l } } const miss = ['col', 'colLink', 'pad', 'strip', 'stripT', 'wallV', 'wallH', 'beam', 'beamLink', 'lintel', 'lintelLink', 'roof', 'roofTop', 'chair'].filter(k => !q[k]); for (const k of miss) q[k] = TYPICAL[k]; q.roofDist ??= q.roof; if (J.more?.frame) { q.frame = J.more.frame; say('The frame that joins the blocks: short columns and bases under the classrooms, ground beams, tie beams from the classrooms through the storeroom to the last canteen column, balcony beams, and roof beams out under the overhangs', [8, 9, 10, 18, 19, 20, 21]) } if (J.more?.roofSteel) { q.lay = J.more.roofSteel; say('Roof slab steel set out from the sizes on its sheets, with the over-supports carried out over the overhangs and the corridor', J.more.roofSteel.map(k => k.sheet)) } q.assumed = miss.filter(k => !/^(chair|beam)/.test(k));
@@ -45,9 +46,18 @@ export async function readSet(pdf, OPS, progress = () => { }) {
     { const all = [J.A, J.S, J.C].filter(Boolean).flatMap(b => b.fix || []), lit = R.fused.fix, N = { wc: 'toilet', urinal: 'urinal', shower: 'shower', trough: 'wash trough', tray: 'slop or mop sink', board: 'white board', pin: 'pin board', table: 'table', chair: 'chair', fridge: 'freezer', range: 'cooker' }, c = (l, k) => l.filter(q => q.k === k).length, b = all.filter(q => q.k === 'basin').reduce((t, q) => t + Math.max(1, q.n?.length || 0), 0), pl = (v, t) => v + ' ' + t + (v > 1 ? 's' : ''), a = Object.keys(N).filter(k => c(all, k)).map(k => pl(c(all, k), N[k])); if (b) a.push(b > 1 ? b + ' basins and sinks' : 'a basin'); if (a.length) say('From the floor plans: ' + a.join(', '), [J.site.n, J.up.n]); const e = [[c(lit, 'light'), 'tube light'], [c(lit, 'lamp'), 'round light'], [c(lit, 'fire'), 'fire extinguisher'], [c(lit, 'socket'), 'double socket'], [c(lit, 'switch'), 'switch plate']].filter(x => x[0]).map(x => pl(...x)); if (e.length) say('From the electrical plans: ' + e.join(', '), [...new Set((J.fit || []).map(q => q.from))]) }
     if (J.steps?.length) say(J.steps.length + ' flights of steps are drawn outside. They are left out, and can be drawn with the Stair tool if they are wanted', [J.site.n, J.up.n]); if (guess.length) say('No size found for ' + [...new Set(guess)].join(', ') + ', so 900 × 1000 is used. Check it', []);
     const un = [...new Set([J.A, J.S, J.C].filter(Boolean).flatMap(b => b.tags.map(t => t.s)))].filter(t => !R.fused.sizes[t]); if (un.length) say('No size found for ' + un.join(', ') + ', so ' + (un.length > 1 ? 'they are' : 'it is') + ' left out', []) }
-  if (!J) stack(plans);
+  if (grid1) useGrid(grid1, R);
+  else if (!J) stack(plans);
   if (!globalThis.DBK) for (const s of plans) delete s._data;
   return R;
+}
+
+// one building on a grid: the sheets laid over each other replace the walls found sheet by sheet
+function useGrid(g, R) {
+  const B = g.B, by = new Map(B.walls.map(w => [w.id, { ...w, openings: [] }])); for (const o of B.openings) by.get(o.wall)?.openings.push(o);
+  const s = R.sheets.find(q => q.n === g.sheet && q.role === 'plan') || R.sheets.find(q => q.n === g.sheet), b = { name: g.name, ratio: g.ratio, walls: [...by.values()], len: g.len, bbox: g.bbox, sheetBox: B.under[0].box, mpu: B.under[0].mpu, origin: { x: 0, y: 0 }, place: { rot: 0, dx: 0, dz: 0 }, labels: [], cols: [], fix: [], floor: 0 };
+  for (const p of R.plans) { p.buildings = []; p.site = false } s.self = true; s.buildings = [b]; R.plans.splice(0, R.plans.length, s); R.areas = []; R.levels = { ...(R.levels || {}), height: g.H, floor: g.G, floors: undefined, bos: undefined };
+  const st = R.fused?.steel || null; if (st) { delete st.frame; delete st.lay } B.steel = st; R.fused = { sizes: {}, columns: [], foyers: [], ...(R.fused || {}), join: null, fix: [], roof: B.roof, report: g.rep, ready: B, steel: st };
 }
 
 // floor and roof levels written on the sections and elevations, whatever words and units they use (metres above the ground)
@@ -452,6 +462,7 @@ function findAreas(site) {
 const splitPair = (o, sizes) => { const S = sizes?.[o.tag]; if (o.kind !== 'door' || !S || S.w > 1.3 || o.w < S.w * 1.75 || o.w > S.w * 2 + 1) return [o]; const d = (o.w - S.w) / 2; return [{ ...o, hs: null, sw: null, ...o.two?.[0], off: o.off - d, w: S.w }, { ...o, hs: null, sw: null, ...o.two?.[1], off: o.off + d, w: S.w }] };
 // convert the chosen buildings into studio walls and openings (plan metres, y down), laid out on the site
 export function toProject(chosen, opts = {}) {
+  if (opts.fused?.ready) return JSON.parse(JSON.stringify(opts.fused.ready));
   const out = { walls: [], openings: [], labels: [], under: [] }; let rowX = 0, rowZ = null;
   const placed = chosen.filter(c => c.b.place), loose = chosen.filter(c => !c.b.place);
   let maxZ = -Infinity; for (const { b } of placed) { const T = xf(b.place); for (const p of [[b.bbox.x0, b.bbox.z0], [b.bbox.x1, b.bbox.z1]]) maxZ = Math.max(maxZ, T(p[0], p[1]).z) }

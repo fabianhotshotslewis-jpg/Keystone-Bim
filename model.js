@@ -33,9 +33,9 @@ export function sampleProject() {
 }
 
 // a column's outline: square, or its own shape (stiffeners built into a wall are bars, Ls and Ts), and the upright rectangles that make it up
-export const colPts = c => c.rd ? Array.from({ length: 20 }, (_, i) => [c.x + Math.cos(i / 10 * Math.PI) * c.s / 2, c.y + Math.sin(i / 10 * Math.PI) * c.s / 2]) : c.sh ? c.sh.map(([x, y]) => [c.x + x, c.y + y]) : [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [c.x + x * c.s / 2, c.y + y * c.s / 2]);
+export const colPts = c => c.rd ? Array.from({ length: 20 }, (_, i) => [c.x + Math.cos(i / 10 * Math.PI) * c.s / 2, c.y + Math.sin(i / 10 * Math.PI) * c.s / 2]) : c.w && !c.sh ? [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [c.x + i * c.w / 2, c.y + j * c.d / 2]) : c.sh ? c.sh.map(([x, y]) => [c.x + x, c.y + y]) : [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [c.x + x * c.s / 2, c.y + y * c.s / 2]);
 export const colH = (P, c) => c.h || level(P, c.lv)?.height || 3; // a porch post stops under its own roof
-export const colArea = c => c.rd ? Math.PI * c.s * c.s / 4 : c.sh ? Math.abs(c.sh.reduce((s, [x, y], i) => { const [a, b] = c.sh[(i + 1) % c.sh.length]; return s + x * b - a * y }, 0)) / 2 : c.s * c.s;
+export const colArea = c => c.rd ? Math.PI * c.s * c.s / 4 : c.sh ? Math.abs(c.sh.reduce((s, [x, y], i) => { const [a, b] = c.sh[(i + 1) % c.sh.length]; return s + x * b - a * y }, 0)) / 2 : c.w ? c.w * c.d : c.s * c.s;
 export function colLegs(c) { const p = colPts(c), u = k => [...new Set(p.map(q => Math.round(q[k] * 1000) / 1000))].sort((a, b) => a - b), X = u(0), Y = u(1), inn = (x, y) => { let on = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) on = !on; return on }, R = [];
   for (let a = 0; a < X.length; a++) for (let b = a + 1; b < X.length; b++) for (let d = 0; d < Y.length; d++) for (let e = d + 1; e < Y.length; e++) { let all = true; for (let i = a; i < b && all; i++) for (let j = d; j < e && all; j++) all = inn((X[i] + X[i + 1]) / 2, (Y[j] + Y[j + 1]) / 2); if (all) R.push([X[a], Y[d], X[b], Y[e]]) }
   return R.filter((r, i) => !R.some((q, j) => j !== i && q[0] <= r[0] && q[1] <= r[1] && q[2] >= r[2] && q[3] >= r[3])) }

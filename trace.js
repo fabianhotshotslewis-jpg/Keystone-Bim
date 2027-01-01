@@ -10,7 +10,7 @@ export async function extract(page, OPS) {
   const vp = page.getViewport({ scale: 1 }); const VT = vp.transform;
   const ol = await page.getOperatorList();
   let ctm = [1, 0, 0, 1, 0, 0], lw = 1, col = '#000000'; const stack = [];
-  let path = [], curves = [], fcol = '#000000'; const segs = [], arcs = [], fills = [];
+  let x = 0, y = 0, sx = 0, sy = 0, path = [], curves = [], fcol = '#000000'; const segs = [], arcs = [], fills = [];
   const S = { [OPS.stroke]: 1, [OPS.closeStroke]: 1, [OPS.fillStroke]: 1, [OPS.eoFillStroke]: 1, [OPS.closeFillStroke]: 1, [OPS.closeEOFillStroke]: 1 };
   const F = { [OPS.fill]: 1, [OPS.eoFill]: 1, [OPS.endPath]: 1 };
   for (let i = 0; i < ol.fnArray.length; i++) {
@@ -24,7 +24,7 @@ export async function extract(page, OPS) {
     else if (fn === OPS.paintFormXObjectEnd) { const s = stack.pop(); if (s) [ctm, lw, col] = s }
     else if (fn === OPS.setLineWidth) lw = a[0];
     else if (fn === OPS.constructPath) {
-      const [ops, args] = a; let x = 0, y = 0, sx = 0, sy = 0;
+      const [ops, args] = a; // a long path can arrive in several pieces: the pen stays where the last piece left it
       const M = mul(VT, ctm);
       for (let k = 0, j = 0; k < ops.length; k++) {
         const o = ops[k] | 0;
