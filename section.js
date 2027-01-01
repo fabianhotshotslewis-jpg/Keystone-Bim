@@ -1,7 +1,7 @@
 // KEYSTONE — sections and elevations worked out from the model (no DOM).
 // A view looks along `look` from a line on the plan. What the line passes through is cut; what lies behind is seen, nearest last.
 // Result is in view coordinates: u to the right, z up (metres, project datum).
-import { extendedWalls, openingsOf, wallH, slabFor, ceilingsOf, foundations, foundSet, level } from './model.js';
+import { extendedWalls, openingsOf, wallH, slabFor, ceilingsOf, foundations, foundSet, level, colPts } from './model.js';
 
 const D = Math.hypot;
 // every solid: poly (plan outline), z0–z1 (or zt, a top height for each corner), what it is made of, and its doors and windows
@@ -13,7 +13,7 @@ export function solids(P) {
     for (const e of extendedWalls(P, lv.id)) { const w = e.w, H = wallH(P, w), ops = openingsOf(P, w.id).map(o => { const at = k => [w.x1 + e.ux * k, w.y1 + e.uy * k]; return { o, p: at(o.off - o.w / 2), q: at(o.off + o.w / 2), z0: e0 + o.sill, z1: e0 + Math.min(H, o.sill + o.h) } });
       out.push({ m: w.type === 'rc250' ? 'rc' : 'block', poly: quad(e.ax, e.ay, e.bx, e.by, w.t), z0: e0, z1: e0 + H, ops, axis: [e.ux, e.uy], id: w.id });
       if (i === 0) { const t = FD?.strips.find(x => x.w === w), zb = t ? t.top : lv.elev + Math.min(-sT, fs.gl); if (e0 - sT - zb > 0.01) out.push({ m: 'block', below: true, poly: quad(e.ax, e.ay, e.bx, e.by, w.t), z0: zb, z1: e0 - sT }) } }
-    for (const c of P.columns) if (c.lv === lv.id) { const h = c.s / 2, pad = i === 0 && FD?.pads.find(p => p.c === c); out.push({ m: 'rc', poly: [[c.x - h, c.y - h], [c.x + h, c.y - h], [c.x + h, c.y + h], [c.x - h, c.y + h]], z0: pad ? pad.top : i === 0 ? Math.min(e0, e0 + foundSet(P).gl) : e0, z1: e0 + lv.height }) }
+    for (const c of P.columns) if (c.lv === lv.id) { const pad = i === 0 && FD?.pads.find(p => p.c === c); out.push({ m: 'rc', ...(c.sh ? { stiff: true } : {}), poly: colPts(c), z0: pad ? pad.top : i === 0 ? Math.min(e0, e0 + foundSet(P).gl) : e0, z1: e0 + lv.height }) }
     for (const r of slabFor(P, lv.id)) { const poly = [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]]; out.push({ m: 'rc', g: 'slab' + i, poly, z0: e0 - sT, z1: e0 }); if (i === lvs.length - 1 && P.settings?.roofSlab !== false) out.push({ m: 'rc', g: 'roof', poly, z0: e0 + lv.height, z1: e0 + lv.height + sT }) } });
   for (const t of FD?.strips || []) out.push({ m: 'rc', found: true, g: 'foot' + t.bot.toFixed(2) + t.top.toFixed(2), poly: quad(t.ax, t.ay, t.bx, t.by, t.fw), z0: t.bot, z1: t.top });
   for (const p of FD?.pads || []) { const h = p.pw / 2; out.push({ m: 'rc', found: true, g: 'foot' + p.bot.toFixed(2) + p.top.toFixed(2), poly: [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]], z0: p.bot, z1: p.top }) }
@@ -38,6 +38,7 @@ export function makeView(P, v) {
         for (const o of s.ops || []) { const oa = U(o.p), ob = U(o.q), along = Math.abs(s.axis[0] * rx + s.axis[1] * ry); let p = Math.min(oa, ob), q = Math.max(oa, ob); if (along < 0.5) { const e0 = Dp(o.p), e1 = Dp(o.q); if (Math.min(e0, e1) > 0 || Math.max(e0, e1) < 0) continue; p = a; q = b }
           const nx = []; for (const [m, e, z0, z1] of parts) { if (q <= m || p >= e || o.z1 <= z0 || o.z0 >= z1) { nx.push([m, e, z0, z1]); continue } if (p > m) nx.push([m, p, z0, z1]); if (q < e) nx.push([q, e, z0, z1]); const c = Math.max(m, p), d = Math.min(e, q); if (o.z0 - z0 > 0.01) nx.push([c, d, z0, o.z0]); if (z1 - o.z1 > 0.01) nx.push([c, d, o.z1, z1]); if (along < 0.5) cut.push({ open: o.o, a: c, b: d, z0: o.z0, z1: o.z1 }) } parts = nx }
         for (const [m, e, z0, z1] of parts) cut.push(s.zt ? { m: s.m, a: m, b: e, z0, z1, top: [xs[i][1], xs[i + 1][1]] } : { m: s.m, g: s.g, note: s.note, a: m, b: e, z0, z1 }) } }
+    if (s.stiff) continue; // plastered over inside a wall, so never seen from outside it
     // seen beyond: the part in front of the viewer
     const pts = []; for (let i = 0; i < n; i++) { const j = (i + 1) % n; if (ds[i] >= 0) pts.push([us[i], zt[i], ds[i]]); if (ds[i] < 0 !== ds[j] < 0) { const k = ds[i] / (ds[i] - ds[j]); pts.push([us[i] + (us[j] - us[i]) * k, zt[i] + (zt[j] - zt[i]) * k, 0]) } } if (pts.length < 2) continue;
     const near = Math.min(...pts.map(p => p[2])); if (near > far) continue; const [a, b] = cl(Math.min(...pts.map(p => p[0])), Math.max(...pts.map(p => p[0]))); if (b - a < 0.004) continue;

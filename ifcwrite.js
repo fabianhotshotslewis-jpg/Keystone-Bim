@@ -68,6 +68,7 @@ export function writeIFC(P) {
     }
     for (const c of P.columns.filter(c => c.lv === lv.id)) {
       const low = lv === [...P.levels].sort((a, b) => a.elev - b.elev)[0] ? Math.max(0, -(P.found?.gl ?? 0.15)) : 0, cpl = place(stPl, c.x, -c.y, -low);
+      if (c.sh) { inside.push(put(`IFCCOLUMN(${guid()},${oh},${str('Stiffener column')},$,$,${cpl},${shape([put(`IFCEXTRUDEDAREASOLID(${put(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,${put(`IFCPOLYLINE((${[...c.sh, c.sh[0]].map(p => pt(p[0], -p[1])).join(',')}))`)})`)},${put(`IFCAXIS2PLACEMENT3D(${pt(0, 0, 0)},$,$)`)},${Z},${f(lv.height + low)})`)])},$,.COLUMN.)`)); continue }
       inside.push(put(`IFCCOLUMN(${guid()},${oh},${str('Column ' + Math.round(c.s * 1000) + ' x ' + Math.round(c.s * 1000))},$,$,${cpl},${shape([box(c.s, c.s, lv.height + low, 0, 0, 0)])},$,.COLUMN.)`));
     }
     // fittings as plain boxes of the right size, in the right place

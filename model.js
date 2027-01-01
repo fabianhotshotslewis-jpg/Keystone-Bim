@@ -28,6 +28,12 @@ export function sampleProject() {
   return P;
 }
 
+// a column's outline: square, or its own shape (stiffeners built into a wall are bars, Ls and Ts), and the upright rectangles that make it up
+export const colPts = c => c.sh ? c.sh.map(([x, y]) => [c.x + x, c.y + y]) : [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [c.x + x * c.s / 2, c.y + y * c.s / 2]);
+export const colArea = c => c.sh ? Math.abs(c.sh.reduce((s, [x, y], i) => { const [a, b] = c.sh[(i + 1) % c.sh.length]; return s + x * b - a * y }, 0)) / 2 : c.s * c.s;
+export function colLegs(c) { const p = colPts(c), u = k => [...new Set(p.map(q => Math.round(q[k] * 1000) / 1000))].sort((a, b) => a - b), X = u(0), Y = u(1), inn = (x, y) => { let on = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) on = !on; return on }, R = [];
+  for (let a = 0; a < X.length; a++) for (let b = a + 1; b < X.length; b++) for (let d = 0; d < Y.length; d++) for (let e = d + 1; e < Y.length; e++) { let all = true; for (let i = a; i < b && all; i++) for (let j = d; j < e && all; j++) all = inn((X[i] + X[i + 1]) / 2, (Y[j] + Y[j + 1]) / 2); if (all) R.push([X[a], Y[d], X[b], Y[e]]) }
+  return R.filter((r, i) => !R.some((q, j) => j !== i && q[0] <= r[0] && q[1] <= r[1] && q[2] >= r[2] && q[3] >= r[3])) }
 export const level = (P, id) => P.levels.find(l => l.id === id);
 export const wallLen = w => Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
 export const wallH = (P, w) => w.h || level(P, w.lv)?.height || 3;
@@ -74,7 +80,7 @@ export function quantities(P) {
   for (const w of P.walls) { const L = wallLen(w), h = wallH(P, w), oa = openingsOf(P, w.id).reduce((s, o) => s + o.w * Math.min(o.h, h - o.sill), 0);
     q.wallLen += L; q.wallArea += L * h - oa; q.wallVol += (L * h - oa) * w.t }
   for (const o of P.openings) { o.kind === 'door' ? q.doors++ : q.windows++; q.openArea += o.w * o.h }
-  for (const c of P.columns) { q.cols++; q.colVol += c.s * c.s * level(P, c.lv).height }
+  q.stiff = q.stiffVol = 0; for (const c of P.columns) { const v = colArea(c) * level(P, c.lv).height; if (c.sh) { q.stiff++; q.stiffVol += v; q.wallVol -= v } else { q.cols++; q.colVol += v } }
   for (const l of P.levels) q.slabArea += slabFor(P, l.id).reduce((s, r) => s + (r.x1 - r.x0) * (r.z1 - r.z0), 0);
   const pa = pts => Math.abs(pts.reduce((s, [x, y], i) => { const [x2, y2] = pts[(i + 1) % pts.length]; return s + x * y2 - x2 * y }, 0)) / 2;
   q.paveArea = 0; q.paveVol = 0; q.ramps = 0; q.rampVol = 0; q.roofArea = 0; q.roofVol = 0; q.railLen = 0; q.beamLen = q.beamVol = q.gbLen = q.gbVol = 0;
@@ -96,13 +102,13 @@ export function foundations(P) {
     out.strips.push({ w, fw, fd, bot, top: bot + fd, len: e.len + 2 * ext, girth: wallLen(w), ux: e.ux, uy: e.uy,
       ax: e.ax - e.ux * ext, ay: e.ay - e.uy * ext, bx: e.bx + e.ux * ext, by: e.by + e.uy * ext });
   }
-  for (const c of P.columns.filter(c => c.lv === lv.id)) { const pw = c.pw ?? s.pw, pd = c.pd ?? s.pd; out.pads.push({ c, pw, pd, bot, top: bot + pd }) }
+  for (const c of P.columns.filter(c => c.lv === lv.id)) { const pw = c.pw ?? s.pw, pd = c.pd ?? s.pd; let net = pw * pw; for (const o of out.pads) { const w = (pw + o.pw) / 2 - Math.abs(o.c.x - c.x), h = (pw + o.pw) / 2 - Math.abs(o.c.y - c.y); if (w > 0 && h > 0) net -= Math.min(w, pw) * Math.min(h, pw) } out.pads.push({ c, pw, pd, net: Math.max(0, net), bot, top: bot + pd }) } // bases that run into each other are counted once
   const q = { girth: 0, stripConc: 0, stripBlind: 0, stripExc: 0, fwallArea: 0, fwallBelowGround: 0, pads: out.pads.length, padConc: 0, padExc: 0, padBlind: 0, stubVol: 0 };
   for (const t of out.strips) { q.girth += t.girth; q.stripConc += t.girth * t.fw * t.fd; q.stripBlind += t.girth * t.fw * s.blind; q.stripExc += t.girth * t.fw * (s.depth + s.blind);
     q.fwallArea += t.girth * Math.max(0, lv.elev - slabT - t.top); q.fwallBelowGround += t.girth * t.w.t * Math.max(0, gz - t.top) }
-  for (const p of out.pads) { q.padConc += p.pw * p.pw * p.pd; q.padExc += p.pw * p.pw * (s.depth + s.blind); q.padBlind += p.pw * p.pw * s.blind; q.stubVol += p.c.s * p.c.s * Math.max(0, lv.elev - slabT - p.top) }
+  for (const p of out.pads) { q.padConc += p.net * p.pd; q.padExc += p.net * (s.depth + s.blind); q.padBlind += p.net * s.blind; q.stubVol += colArea(p.c) * Math.max(0, lv.elev - slabT - p.top) }
   q.exc = q.stripExc + q.padExc; q.conc = q.stripConc + q.padConc; q.blind = q.stripBlind + q.padBlind;
-  q.backfill = Math.max(0, q.exc - q.conc - q.blind - q.fwallBelowGround - out.pads.reduce((a, p) => a + p.c.s * p.c.s * Math.max(0, gz - p.top), 0));
+  q.backfill = Math.max(0, q.exc - q.conc - q.blind - q.fwallBelowGround - out.pads.reduce((a, p) => a + colArea(p.c) * Math.max(0, gz - p.top), 0));
   // type marks: identical sizes share a mark
   const tm = {}; let sf = 0, pf = 0;
   for (const t of out.strips) { const k = 's' + t.fw + 'x' + t.fd; t.mark = tm[k] ||= 'SF' + ++sf }

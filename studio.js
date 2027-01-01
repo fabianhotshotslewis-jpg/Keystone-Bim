@@ -4,7 +4,7 @@ import { OrbitControls } from './lib/OrbitControls.js';
 import { readSet, toProject } from './pdfimport.js';
 import { makeView, elevation, SIDES } from './section.js';
 import { blocks, hits, standing, tour, roomsOf, sides, roomSides } from './rooms.js';
-import { foundations, foundSet, hasFooting, WALL_TYPES, uid, newProject, sampleProject, level, wallLen, wallH, openingsOf, extendedWalls, slabFor, ceilingsOf, quantities } from './model.js';
+import { foundations, foundSet, hasFooting, WALL_TYPES, uid, newProject, sampleProject, level, wallLen, wallH, openingsOf, extendedWalls, slabFor, ceilingsOf, quantities, colPts, colLegs } from './model.js';
 import { barsOf, barSpec, STEEL_ROWS, TYPICAL } from './steel.js';
 import { writeIFC } from './ifcwrite.js';
 import { toDXF, parseDXF, layerName } from './dxf.js';
@@ -103,7 +103,7 @@ function distItem(d, p) {
 function bboxOf(s) {
   const e = find(s); if (!e) return null; const B = pts => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y) } return [x0, y0, x1, y1] };
   if (s.k === 'wall') return B([[e.x1, e.y1], [e.x2, e.y2]]);
-  if (s.k === 'col') return [e.x - e.s / 2, e.y - e.s / 2, e.x + e.s / 2, e.y + e.s / 2];
+  if (s.k === 'col') { const p = colPts(e), X = p.map(q => q[0]), Y = p.map(q => q[1]); return [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)] }
   if (s.k === 'pave') return B(e.pts); if (s.k === 'fix') return B(fixPts(e));
   if (s.k !== 'd') return null;
   return bboxItem(e);
@@ -122,15 +122,16 @@ function bboxItem(e) {
   }
   return null;
 }
-function allOnLevel() { return [...P.walls.filter(w => w.lv === cur).map(w => ({ k: 'wall', id: w.id })), ...P.columns.filter(c => c.lv === cur).map(c => ({ k: 'col', id: c.id })), ...P.pave.filter(c => c.lv === cur).map(c => ({ k: 'pave', id: c.id })), ...P.fix.filter(c => c.lv === cur && (!ABOVE.has(c.k) || F.lit)).map(c => ({ k: 'fix', id: c.id })), ...P.draft.filter(editable).map(d => ({ k: 'd', id: d.id }))] }
-function kindName(s) { const e = find(s); return s.k === 'fix' ? FIXN[e?.k] || 'Fitting' : s.k === 'wall' ? 'Wall' : s.k === 'col' ? 'Column' : s.k === 'pave' ? ({ ramp: 'Ramp', roof: 'Roof slab', rail: 'Handrail', beam: e?.ground ? 'Ground beam' : 'Beam' }[e?.kind] || 'Paving') : s.k === 'open' ? (e?.kind === 'door' ? 'Door' : 'Window') : KIND[e?.k] || 'Item' }
+const stiffSeen = c => !c.sh || F.found || v3s.steel; // stiffeners are hidden in the wall: shown with the foundations and the steel
+function allOnLevel() { return [...P.walls.filter(w => w.lv === cur).map(w => ({ k: 'wall', id: w.id })), ...P.columns.filter(c => c.lv === cur && stiffSeen(c)).map(c => ({ k: 'col', id: c.id })), ...P.pave.filter(c => c.lv === cur).map(c => ({ k: 'pave', id: c.id })), ...P.fix.filter(c => c.lv === cur && (!ABOVE.has(c.k) || F.lit)).map(c => ({ k: 'fix', id: c.id })), ...P.draft.filter(editable).map(d => ({ k: 'd', id: d.id }))] }
+function kindName(s) { const e = find(s); return s.k === 'fix' ? FIXN[e?.k] || 'Fitting' : s.k === 'wall' ? 'Wall' : s.k === 'col' ? (e?.sh ? 'Stiffener column' : 'Column') : s.k === 'pave' ? ({ ramp: 'Ramp', roof: 'Roof slab', rail: 'Handrail', beam: e?.ground ? 'Ground beam' : 'Beam' }[e?.kind] || 'Paving') : s.k === 'open' ? (e?.kind === 'door' ? 'Door' : 'Window') : KIND[e?.k] || 'Item' }
 
 /* ---------------- transforms ---------------- */
 function xf(k, e, f, flip, s, ang) {
   const m = (o, a, b) => { const q = f({ x: o[a], y: o[b] }); o[a] = r3(q.x); o[b] = r3(q.y) };
   if (k === 'wall') { m(e, 'x1', 'y1'); m(e, 'x2', 'y2'); if (s !== 1) for (const o of openingsOf(P, e.id)) o.off = r3(o.off * s); return }
   if (k === 'fix') { const v = [[1, 0], [0, 1], [-1, 0], [0, -1]][e.r], a = f({ x: e.x, y: e.y }), b = f({ x: e.x + v[0], y: e.y + v[1] }); e.x = r3(a.x); e.y = r3(a.y); e.r = (Math.round(Math.atan2(b.y - a.y, b.x - a.x) / (Math.PI / 2)) + 4) % 4; if (s !== 1) { e.w = r3(e.w * s); e.d = r3(e.d * s) } return }
-  if (k === 'col') { m(e, 'x', 'y'); if (s !== 1) e.s = r3(e.s * s); return }
+  if (k === 'col') { const o = colPts(e); m(e, 'x', 'y'); if (e.sh) e.sh = o.map(([x, y]) => { const q = f({ x, y }); return [r3(q.x - e.x), r3(q.y - e.y)] }); if (s !== 1) e.s = r3(e.s * s); return }
   if (k === 'pave') { const g = ps => ps.map(p => { const q = f({ x: p[0], y: p[1] }); return [r3(q.x), r3(q.y)] }); e.pts = g(e.pts); if (e.hole) e.hole = g(e.hole); if (e.w && s !== 1) e.w = r3(e.w * s); return }
   switch (e.k) {
     case 'line': m(e, 'x1', 'y1'); m(e, 'x2', 'y2'); break;
@@ -331,13 +332,13 @@ function drawPlan() {
   if (F.found) drawFootings();
   for (const d of P.draft) if (visible(d) && d.k === 'hatch') drawItem(d, isSel('d', d.id) ? '#fbbf24' : hv('d', d.id) ? '#cbd5e1' : null);
   // walls read as one continuous outline: every edge first, then the fill over the joints
-  const EW = extendedWalls(P, cur), edge = PLOT ? '#000000' : '#e2e8f0', lwW = PLOT ? 0.5 * U() : Math.max(1, Math.min(2, cam.s * 0.03)), cols = P.columns.filter(c => c.lv === cur); cx.lineJoin = 'miter';
+  const EW = extendedWalls(P, cur), edge = PLOT ? '#000000' : '#e2e8f0', lwW = PLOT ? 0.5 * U() : Math.max(1, Math.min(2, cam.s * 0.03)), cols = P.columns.filter(c => c.lv === cur && stiffSeen(c)); cx.lineJoin = 'miter';
   for (const e of EW) { path(wallPoly(e)); cx.strokeStyle = edge; cx.lineWidth = lwW * 2; cx.stroke() }
   for (const e of EW) { path(wallPoly(e)); cx.fillStyle = PLOT ? '#9a9a9a' : e.w.type === 'b100' ? '#8b96a8' : '#a3aec0'; cx.fill() }
   for (const e of EW) { const isS = isSel('wall', e.w.id), isH = hv('wall', e.w.id); if (!isS && !isH) continue; path(wallPoly(e)); cx.fillStyle = isS ? '#b7791f' : '#64748b'; cx.fill(); if (isS) { cx.strokeStyle = '#fbbf24'; cx.lineWidth = 2; cx.stroke() } }
   const lit = F.lit && !F.found; if (!F.found) for (const q of P.fix) if (q.lv === cur && (!ABOVE.has(q.k) || lit)) drawFix(q, isSel('fix', q.id) ? '#fbbf24' : hv('fix', q.id) ? '#cbd5e1' : null);
   if (!F.found) for (const e of EW) for (const o of openingsOf(P, e.w.id)) drawOpening(e, o);
-  for (const c of cols) { const [sx, sy] = W2S(c.x - c.s / 2, c.y - c.s / 2), isS = isSel('col', c.id);
+  for (const c of cols) { const [sx, sy] = W2S(c.x - c.s / 2, c.y - c.s / 2), isS = isSel('col', c.id); if (c.sh) { path(colPts(c)); cx.fillStyle = PLOT ? '#000000' : isS ? '#fbbf24' : '#fb7185'; cx.fill(); cx.strokeStyle = PLOT ? '#000000' : '#ffe4e6'; cx.lineWidth = U(); cx.stroke(); continue }
     cx.fillStyle = PLOT ? '#000000' : isS ? '#fbbf24' : '#a78bfa'; cx.fillRect(sx, sy, c.s * cam.s, c.s * cam.s); cx.strokeStyle = PLOT ? '#000000' : '#ede9fe'; cx.lineWidth = U(); cx.strokeRect(sx, sy, c.s * cam.s, c.s * cam.s) }
   if (!PLOT && !F.found) for (const e of EW) { const isS = isSel('wall', e.w.id); if (!(F.dims || isS) || e.L * cam.s <= 50) continue; const mx = (e.w.x1 + e.w.x2) / 2, my = (e.w.y1 + e.w.y2) / 2, [sx, sy] = W2S(mx - e.uy * (e.w.t / 2 + 0.35), my + e.ux * (e.w.t / 2 + 0.35));
     cx.save(); cx.translate(sx, sy); let a = Math.atan2(e.uy, e.ux); if (a > Math.PI / 2 || a < -Math.PI / 2) a += Math.PI; cx.rotate(a); cx.font = '11px "JetBrains Mono",monospace'; const t = nf(e.L, 2) + ' m', tw2 = cx.measureText(t).width; cx.fillStyle = '#0b111c'; cx.fillRect(-tw2 / 2 - 3, -7, tw2 + 6, 14);
@@ -445,7 +446,7 @@ function ghost(f, o) {
   for (const s of S) {
     const e = find(s); if (!e || s.k === 'open') continue; const c = JSON.parse(JSON.stringify(e));
     if (s.k === 'wall') { const q1 = f({ x: c.x1, y: c.y1 }), q2 = f({ x: c.x2, y: c.y2 }); cx.strokeStyle = '#38bdf8'; cx.lineWidth = Math.max(2, c.t * cam.s * (o.k || 1)); cx.globalAlpha = 0.6; cx.beginPath(); const [a, b] = W2S(q1.x, q1.y), [g, h] = W2S(q2.x, q2.y); cx.moveTo(a, b); cx.lineTo(g, h); cx.stroke(); cx.globalAlpha = 1; continue }
-    if (s.k === 'col') { const q = f(c); const [a, b] = W2S(q.x - c.s / 2, q.y - c.s / 2); cx.strokeStyle = '#38bdf8'; cx.strokeRect(a, b, c.s * cam.s, c.s * cam.s); continue }
+    if (s.k === 'col' && !c.sh) { const q = f(c); const [a, b] = W2S(q.x - c.s / 2, q.y - c.s / 2); cx.strokeStyle = '#38bdf8'; cx.strokeRect(a, b, c.s * cam.s, c.s * cam.s); continue }
     xfPure(c, f, o); drawItem(c, '#38bdf8');
   }
 }
@@ -512,7 +513,7 @@ function pick(p, only) {
   const tol = (lastPtr === 'touch' ? 14 : 7) / cam.s, ok = k => !only || only.includes(k);
   if (ok('open')) for (const o of P.openings) { const w = P.walls.find(x => x.id === o.wall); if (!w || w.lv !== cur) continue; const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, t = (p.x - w.x1) * ux + (p.y - w.y1) * uy, d = Math.abs(-(p.x - w.x1) * uy + (p.y - w.y1) * ux);
     if (Math.abs(t - o.off) <= o.w / 2 && d <= w.t / 2 + tol) return { k: 'open', id: o.id } }
-  if (ok('col')) for (const c of P.columns.filter(c => c.lv === cur)) { const h = F.found ? Math.max(c.s, c.pw ?? foundSet(P).pw) / 2 : c.s / 2; if (Math.abs(p.x - c.x) <= h + tol && Math.abs(p.y - c.y) <= h + tol) return { k: 'col', id: c.id } }
+  if (ok('col')) for (const c of P.columns.filter(c => c.lv === cur && stiffSeen(c))) { if (c.sh) { const b = bboxOf({ k: 'col', id: c.id }); if (p.x > b[0] - tol && p.x < b[2] + tol && p.y > b[1] - tol && p.y < b[3] + tol) return { k: 'col', id: c.id }; continue } const h = F.found ? Math.max(c.s, c.pw ?? foundSet(P).pw) / 2 : c.s / 2; if (Math.abs(p.x - c.x) <= h + tol && Math.abs(p.y - c.y) <= h + tol) return { k: 'col', id: c.id } }
   let best = null, bd = tol;
   for (const d of P.draft) if (editable(d) && ok(d.k)) { const dd = distItem(d, p); if (dd < bd) { bd = dd; best = { k: 'd', id: d.id } } }
   if (!best && ok('pave') && F.found) { const g = P.pave.find(a => a.kind === 'beam' && a.ground && a.lv === cur && segDist(p, { x: a.pts[0][0], y: a.pts[0][1] }, { x: a.pts[1][0], y: a.pts[1][1] }) < Math.max(tol, a.w / 2)); if (g) best = { k: 'pave', id: g.id } }
@@ -842,10 +843,10 @@ function renderSide() {
   ${Object.keys(P.blocks || {}).length ? `<h3>Blocks</h3><div class="tree">${Object.keys(P.blocks).map(n => `<div data-blk="${esc(n)}"><span>${esc(n)}</span><span class="mono">Place</span></div>`).join('')}</div>` : ''}
   <h3>On this storey</h3><div class="tree">${P.walls.filter(w => w.lv === cur).map((w, i) => `<div data-s="wall:${esc(w.id)}" class="${isSel('wall', w.id) ? 'sel' : ''}"><span>Wall ${i + 1}</span><span class="mono">${nf(wallLen(w))} m</span></div>`).join('')}
   ${P.openings.filter(o => P.walls.find(w => w.id === o.wall)?.lv === cur).map((o, i) => `<div data-s="open:${esc(o.id)}" class="${isSel('open', o.id) ? 'sel' : ''}"><span>${o.kind === 'door' ? 'Door' : 'Window'} ${i + 1}</span><span class="mono">${Math.round(o.w * 1000)}</span></div>`).join('')}
-  ${P.columns.filter(c => c.lv === cur).map((c, i) => `<div data-s="col:${esc(c.id)}" class="${isSel('col', c.id) ? 'sel' : ''}"><span>Column ${i + 1}</span><span class="mono">${Math.round(c.s * 1000)}</span></div>`).join('')}
+  ${P.columns.filter(c => c.lv === cur && stiffSeen(c)).sort((a, b) => !!a.sh - !!b.sh).map((c, i) => `<div data-s="col:${esc(c.id)}" class="${isSel('col', c.id) ? 'sel' : ''}"><span>${c.sh ? 'Stiffener' : 'Column'} ${i + 1}</span><span class="mono">${c.sh ? c.sh.length > 6 ? 'T' : c.sh.length > 4 ? 'L' : '' : Math.round(c.s * 1000)}</span></div>`).join('')}
   ${P.pave.filter(a => a.lv === cur).map(a => `<div data-s="pave:${esc(a.id)}" class="${isSel('pave', a.id) ? 'sel' : ''}"><span>${a.kind === 'ramp' ? 'Ramp' : esc(a.name || 'Paving')}</span><span class="mono">${a.kind === 'rail' || a.kind === 'beam' ? nf(D(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1])) + ' m' : a.kind === 'ramp' ? nf(rampSlope(a).run) + ' m' : nf(paveArea(a), 0) + ' m²'}</span></div>`).join('')}
   ${nd ? `<div data-alld><span>Drawing items</span><span class="mono">${nd}</span></div>` : ''}</div>
-  <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b>${['wc', 'basin', 'trough', 'urinal', 'shower', 'board', 'fan', 'light', 'lamp'].map(k => { const l = P.fix.filter(f => f.k === k), n = k === 'basin' ? l.reduce((t, f) => t + Math.max(1, f.n?.length || 0), 0) : l.length; return n ? `<span>${{ wc: 'Toilets', basin: 'Basins and sinks', trough: 'Wash troughs', urinal: 'Urinals', shower: 'Showers', board: 'White boards', fan: 'Ceiling fans', light: 'Light panels', lamp: 'Round ceiling lights' }[k]}</span><b>${n}</b>` : '' }).join('')}<span>Floor slab area</span><b>${nf(q.slabArea)} m²</b>${q.paveArea ? `<span>Paving area</span><b>${nf(q.paveArea)} m²</b><span>Paving concrete</span><b>${nf(q.paveVol)} m³</b>` : ''}${q.roofArea ? `<span>Roof slab area</span><b>${nf(q.roofArea)} m²</b><span>Roof concrete</span><b>${nf(q.roofVol)} m³</b>` : ''}${q.beamLen ? `<span>Roof beams</span><b>${nf(q.beamLen)} m (${nf(q.beamVol)} m³)</b>` : ''}${q.gbLen ? `<span>Ground beams</span><b>${nf(q.gbLen)} m (${nf(q.gbVol)} m³)</b>` : ''}${q.railLen ? `<span>Handrail</span><b>${nf(q.railLen)} m</b>` : ''}${q.ramps ? `<span>Ramps</span><b>${q.ramps} (${nf(q.rampVol)} m³)</b>` : ''}</div>`;
+  <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b>${q.stiff ? `<span>Stiffener columns</span><b>${q.stiff} (${nf(q.stiffVol)} m³)</b>` : ''}${['wc', 'basin', 'trough', 'urinal', 'shower', 'board', 'fan', 'light', 'lamp'].map(k => { const l = P.fix.filter(f => f.k === k), n = k === 'basin' ? l.reduce((t, f) => t + Math.max(1, f.n?.length || 0), 0) : l.length; return n ? `<span>${{ wc: 'Toilets', basin: 'Basins and sinks', trough: 'Wash troughs', urinal: 'Urinals', shower: 'Showers', board: 'White boards', fan: 'Ceiling fans', light: 'Light panels', lamp: 'Round ceiling lights' }[k]}</span><b>${n}</b>` : '' }).join('')}<span>Floor slab area</span><b>${nf(q.slabArea)} m²</b>${q.paveArea ? `<span>Paving area</span><b>${nf(q.paveArea)} m²</b><span>Paving concrete</span><b>${nf(q.paveVol)} m³</b>` : ''}${q.roofArea ? `<span>Roof slab area</span><b>${nf(q.roofArea)} m²</b><span>Roof concrete</span><b>${nf(q.roofVol)} m³</b>` : ''}${q.beamLen ? `<span>Roof beams</span><b>${nf(q.beamLen)} m (${nf(q.beamVol)} m³)</b>` : ''}${q.gbLen ? `<span>Ground beams</span><b>${nf(q.gbLen)} m (${nf(q.gbVol)} m³)</b>` : ''}${q.railLen ? `<span>Handrail</span><b>${nf(q.railLen)} m</b>` : ''}${q.ramps ? `<span>Ramps</span><b>${q.ramps} (${nf(q.rampVol)} m³)</b>` : ''}</div>`;
   $('#hLv').textContent = F.view ? viewName() : (F.found ? 'Foundations' : F.lit ? 'Lighting plan' : level(P, cur).name) + ' · ' + (P.layers.find(l => l.id === P.curLayer)?.name || '0');
   document.querySelectorAll('[data-vw]').forEach(d => d.onclick = () => setView(JSON.parse(d.dataset.vw))); if ($('#addSec')) $('#addSec').onclick = () => { if (F.view) setView(null); F.found = false; renderSide(); setTool('section') }; if ($('#srcGo')) $('#srcGo').onclick = () => rebuildFromDrawing();
   $('[data-stl]').onclick = () => setSteel(!v3s.steel); if ($('[data-lit]')) $('[data-lit]').onclick = () => { F.view = null; F.found = false; F.lit = true; const f = P.fix.find(f => ABOVE.has(f.k)); if (!P.fix.some(q => ABOVE.has(q.k) && q.lv === cur)) cur = f.lv; S = []; setTool('select'); if ($('#stage').classList.contains('v3d') || !$('#stage').classList.contains('plan')) $('[data-v=plan]').click(); renderSide(); renderProps(); fitPlan(); rebuild3D() };
@@ -936,7 +937,7 @@ function renderProps() {
     <div class="g2">${field('Width (m)', 'w', el.w)}${field('Height (m)', 'h', el.h)}</div><div class="g2">${field('Sill (m)', 'sill', el.sill)}${field('Centre from wall start', 'off', nf(el.off, 3).replace(/,/g, ''))}</div>
     ${el.kind === 'door' ? `<div class="g2">${field('Hinge', 'hs', el.hs === 'b' ? 'b' : 'a', { sel: [['a', 'This end'], ['b', 'Other end']] })}${field('Opens', 'sw', el.sw === -1 ? '-1' : '1', { sel: [['1', 'This side'], ['-1', 'Other side']] })}</div>` : ''}${el.kind === 'door' ? field('Style', 'roll', el.roll ? '1' : '', { sel: [['', 'Hinged'], ['1', 'Roller shutter']] }) : ''}${el.kind === 'window' ? field('Style', 'louv', el.louv ? '1' : '', { sel: [['', 'Glass'], ['1', 'Louvre blades']] }) : ''}<p class="note">Wall is ${nf(wallLen(w))} m long.</p><button class="b" id="del" style="width:100%">Delete</button>`;
   } else if (s.k === 'col') {
-    h = (F.found ? padProps(el) : '') + `<h3>Column</h3>${field('Size (m)', 's', el.s)}<div class="g2">${field('X (m)', 'x', el.x)}${field('Y (m)', 'y', r3(-el.y))}</div><button class="b" id="del" style="width:100%">Delete column</button>`;
+    h = (F.found ? padProps(el) : '') + `<h3>${el.sh ? 'Stiffener column' : 'Column'}</h3>${el.sh ? '<p class="note" style="margin-top:0">Concrete column built into the wall, the same thickness as the blocks.</p>' : field('Size (m)', 's', el.s)}<div class="g2">${field('X (m)', 'x', el.x)}${field('Y (m)', 'y', r3(-el.y))}</div><button class="b" id="del" style="width:100%">Delete column</button>`;
   } else if (s.k === 'fix') h = `<h3>${FIXN[el.k] || 'Fitting'}</h3><div class="g2">${field('Along the wall (m)', 'fxW', el.w)}${field('Out from it (m)', 'fxD', el.d)}</div>${field('Height (m)', 'fxH', el.h)}<button class="b" id="del" style="width:100%">Delete</button>`;
   else if (s.k === 'pave') h = paveProps(el);
   else h = draftProps(el);
@@ -1092,7 +1093,7 @@ function build3D() {
           const leaf = new THREE.Mesh(new THREE.BoxGeometry(lw - (two ? 0.005 : 0), hh - bar, 0.045), oS ? M.sel : paintM(M.door, 'door', o.pc)); leaf.position.set(lw / 2 * sE, (hh - bar) / 2, 0); leaf.castShadow = true; leaf.userData = { k: 'open', id: o.id }; piv.add(leaf); grp.add(piv) } } }
       piece(c, e.len, 0, H);
     }
-    { const low = i === 0 && !F.found ? Math.max(0, -foundSet(P).gl) : 0; for (const cl of P.columns.filter(c => c.lv === lv.id)) add(new THREE.BoxGeometry(cl.s, lv.height + low, cl.s), isSel('col', cl.id) ? M.sel : paintM(M.col, 'col', cl.pc), cl.x, base + (lv.height - low) / 2, cl.y, 0, { k: 'col', id: cl.id }) } // ground floor columns stand on the ground, past the corridor beside them
+    { const low = i === 0 && !F.found ? Math.max(0, -foundSet(P).gl) : 0; for (const cl of P.columns.filter(c => c.lv === lv.id && (!c.sh || isSel('col', c.id)))) if (cl.sh) { for (const [x0, y0, x1, y1] of colLegs(cl)) add(new THREE.BoxGeometry(x1 - x0 + 0.01, lv.height + low, y1 - y0 + 0.01), M.sel, (x0 + x1) / 2, base + (lv.height - low) / 2, (y0 + y1) / 2, 0, { k: 'col', id: cl.id }) } else add(new THREE.BoxGeometry(cl.s, lv.height + low, cl.s), isSel('col', cl.id) ? M.sel : paintM(M.col, 'col', cl.pc), cl.x, base + (lv.height - low) / 2, cl.y, 0, { k: 'col', id: cl.id }) } // ground floor columns stand on the ground, past the corridor beside them
     const t = P.settings.slabT || 0.15, rects = slabFor(P, lv.id);
     const flat = (pts, holes, d) => { const sh = new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], -p[1]))); for (const h of holes) sh.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], -p[1])))); const g = new THREE.ExtrudeGeometry(sh, { depth: d, bevelEnabled: false }); g.rotateX(-Math.PI / 2); return g };
     if (!(F.found && i === 0)) { const m = paintM(M.slab, 'floor'); if (rects.polys) for (const q of rects.polys) add(flat(q.pts, q.holes, t), m, 0, base - t, 0, 0, { k: 'slab' }); else for (const r of rects) add(new THREE.BoxGeometry(r.x1 - r.x0, t, r.z1 - r.z0), m, (r.x0 + r.x1) / 2, base - t / 2, (r.z0 + r.z1) / 2, 0, { k: 'slab' }) }
@@ -1109,7 +1110,7 @@ function build3D() {
     const FD = foundations(P), lv0 = lvs[0], us = lv0.elev - (P.settings.slabT || 0.15);
     for (const t of FD.strips) { const ry = -Math.atan2(t.uy, t.ux), L = D(t.bx - t.ax, t.by - t.ay); add(new THREE.BoxGeometry(L, t.fd, t.fw), isSel('wall', t.w.id) ? M.sel : M.rc, (t.ax + t.bx) / 2, t.bot + t.fd / 2, (t.ay + t.by) / 2, ry, { k: 'wall', id: t.w.id }) }
     for (const e of extendedWalls(P, lv0.id)) { const t = FD.strips.find(x => x.w === e.w); if (!t || us - t.top < 0.01) continue; add(new THREE.BoxGeometry(e.len, us - t.top, e.w.t), M.fwall, (e.ax + e.bx) / 2, t.top + (us - t.top) / 2, (e.ay + e.by) / 2, -Math.atan2(e.uy, e.ux), { k: 'wall', id: e.w.id }) }
-    for (const p of FD.pads) { add(new THREE.BoxGeometry(p.pw, p.pd, p.pw), isSel('col', p.c.id) ? M.sel : M.rc, p.c.x, p.bot + p.pd / 2, p.c.y, 0, { k: 'col', id: p.c.id }); if (us - p.top > 0.01) add(new THREE.BoxGeometry(p.c.s, us - p.top, p.c.s), M.col, p.c.x, p.top + (us - p.top) / 2, p.c.y, 0, { k: 'col', id: p.c.id }) }
+    for (const p of FD.pads) { add(new THREE.BoxGeometry(p.pw, p.pd, p.pw), isSel('col', p.c.id) ? M.sel : M.rc, p.c.x, p.bot + p.pd / 2, p.c.y, 0, { k: 'col', id: p.c.id }); if (us - p.top > 0.01) for (const [x0, y0, x1, y1] of colLegs(p.c)) add(new THREE.BoxGeometry(x1 - x0 + (p.c.sh ? 0.01 : 0), us - p.top, y1 - y0 + (p.c.sh ? 0.01 : 0)), M.col, (x0 + x1) / 2, p.top + (us - p.top) / 2, (y0 + y1) / 2, 0, { k: 'col', id: p.c.id }) }
   }
   if (v3s.steel && !walk) drawSteel(ci, lvs);
   const bb = new THREE.Box3().setFromObject(grp);
@@ -1235,7 +1236,7 @@ function dxfPrims() {
   if (F.found) { const FD = foundations(P); for (const t of FD.strips) { const h = t.fw / 2, nx = -t.uy * h, ny = t.ux * h; out.push({ t: 'poly', layer: 'S-FOOT', lt: 'hidden', closed: true, pts: [[t.ax + nx, t.ay + ny], [t.bx + nx, t.by + ny], [t.bx - nx, t.by - ny], [t.ax - nx, t.ay - ny]] }) }
     for (const p of FD.pads) { const h = p.pw / 2; out.push({ t: 'poly', layer: 'S-FOOT', lt: 'hidden', closed: true, pts: [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]] }); out.push({ t: 'text', layer: 'S-FOOT', x: p.c.x + h + 0.2, y: p.c.y - h - 0.1, h: 0.2, s: p.mark, rot: 0 }) } }
   if (!F.found) for (const q of P.fix) if (q.lv === cur && (!ABOVE.has(q.k) || F.lit)) out.push({ t: 'poly', layer: ABOVE.has(q.k) ? 'E-LITE' : 'A-FIXT', closed: true, pts: fixPts(q) });
-  for (const c of P.columns) if (c.lv === cur) out.push({ t: 'poly', layer: 'S-COLS', closed: true, pts: [[c.x - c.s / 2, c.y - c.s / 2], [c.x + c.s / 2, c.y - c.s / 2], [c.x + c.s / 2, c.y + c.s / 2], [c.x - c.s / 2, c.y + c.s / 2]] });
+  for (const c of P.columns) if (c.lv === cur) out.push({ t: 'poly', layer: 'S-COLS', closed: true, pts: colPts(c) });
   const item = d => {
     switch (d.k) {
       case 'line': return push({ t: 'line', x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 }, d);
@@ -1341,7 +1342,7 @@ document.querySelectorAll('[data-act=out]').forEach(b => b.onclick = openOutput)
 
 
 /* ---------------- steel ---------------- */
-const STC = { 'Column bases': '#b45309', Columns: '#dc2626', 'Wall footings': '#d97706', 'Ground beams': '#7c3aed', 'Block walls': '#2563eb', Lintels: '#0891b2', 'Roof beams': '#db2777', 'Roof slab': '#15803d', 'Upper floor slabs': '#15803d', 'Floor mesh': '#64748b' }, stHide = new Set(), stG = g => g.startsWith('Roof beams') ? 'Roof beams' : g, stM = new Map();
+const STC = { 'Column bases': '#b45309', Columns: '#dc2626', 'Stiffener columns': '#ea580c', 'Stiffener bases': '#a16207', 'Wall footings': '#d97706', 'Ground beams': '#7c3aed', 'Block walls': '#2563eb', Lintels: '#0891b2', 'Roof beams': '#db2777', 'Roof slab': '#15803d', 'Upper floor slabs': '#15803d', 'Floor mesh': '#64748b' }, stHide = new Set(), stG = g => g.startsWith('Roof beams') ? 'Roof beams' : g, stM = new Map();
 const MG = new THREE.MeshStandardMaterial({ color: '#94a3b8', transparent: true, opacity: 0.09, depthWrite: false, roughness: 1, side: THREE.DoubleSide });
 function drawSteel(ci, lvs) { for (const m of [...grp.children]) { const k = m.userData.k; if (m.isMesh && !m.isInstancedMesh && ['wall', 'col', 'pave', 'slab', 'roof'].includes(k) && m.material !== M.sel) { m.material = MG; m.castShadow = false; m.receiveShadow = false; m.renderOrder = 2 } else if (m.material !== M.sel || m.isInstancedMesh) { m.traverse(o => { if (o.geometry) o.geometry.dispose() }); grp.remove(m) } }
   const B = barsOf(P); if (!B) return; const top = v3s.cut && lvs[ci] ? lvs[ci].elev + lvs[ci].height - 0.02 : Infinity, by = new Map(), A = new THREE.Vector3(), Z = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), m = new THREE.Matrix4();
@@ -1352,12 +1353,12 @@ function drawSteel(ci, lvs) { for (const m of [...grp.children]) { const k = m.u
     const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); const ls = new THREE.LineSegments(lg, ml); ls.userData = { k: 'bar' }; grp.add(ls) } cyl.dispose() }
 function steelOff() { v3s.steel = false; $('#b3steel')?.setAttribute('aria-pressed', false) }
 function setSteel(on) { if (on && walk) endWalk(); v3s.steel = on; $('#b3steel').setAttribute('aria-pressed', on); if (on) { if (brush.on) setPaint(false); S = []; if (F.view) F.view = null; if ($('#stage').classList.contains('plan')) $('[data-v=split]').click() } renderSide(); renderProps(); drawPlan(); rebuild3D() }
-function setSteelSize(k, v) { const b = barSpec(v), t = String(v).trim(), link = /Link|Tight|stripT|wall[VH]|roof|^pad$/.test(k) || /^b:.*:l$/.test(k); if (t && (!b || !!b.s !== link)) { toast(link ? 'Type a bar size and spacing, such as 10 @ 300' : 'Type how many and what size, such as 4 × 25'); return renderProps() }
+function setSteelSize(k, v) { const b = barSpec(v), t = String(v).trim(), link = /Link|Tight|stripT|wall[VH]|roof|^pad$|stiffPad/.test(k) || /^b:.*:l$/.test(k); if (t && (!b || !!b.s !== link)) { toast(link ? 'Type a bar size and spacing, such as 10 @ 300' : 'Type how many and what size, such as 4 × 25'); return renderProps() }
   const txt = !t ? '' : b.s ? b.d + ' @ ' + Math.round(b.s * 1000) : b.n + ' × ' + b.d; edit('Steel changed.', () => { const Q = P.steel ||= { beams: {} }; Q.mine = true; const m = /^b:(.*):([ml])$/.exec(k); if (m) ((Q.beams ||= {})[m[1]] ||= {})[m[2]] = txt; else if (txt) Q[k] = txt; else delete Q[k] }) }
 function steelProps() { const Q = P.steel, kg = v => v >= 1000 ? nf(v / 1000, 2) + ' t' : nf(v, 0) + ' kg';
   if (!Q) return `<h3>Steel</h3><p class="note" style="margin-top:0">This project has no bar sizes yet. Start with usual sizes for a single-storey block building, then change them to the engineer's.</p><button class="b p" id="stTyp" style="width:100%">Put in usual sizes</button>`;
   const B = barsOf(P), has = [...new Set([...B.rows.map(r => stG(r.g)), ...(B.mesh ? ['Floor mesh'] : [])])], bm = [...new Set([...P.pave.filter(a => a.kind === 'beam' && !a.ground).map(a => a.name)].filter(n => Q.beams?.[n]))], other = P.pave.some(a => a.kind === 'beam' && !a.ground && !Q.beams?.[a.name]), gb = P.pave.some(a => a.ground), F2 = (k, l, v) => field(l, 'st_' + k, v || '', { text: true, ph: 'none' });
-  const rows = STEEL_ROWS.filter(([k]) => (gb || !/^gb/.test(k)) && (other || !/^beam/.test(k)));
+  const rows = STEEL_ROWS.filter(([k]) => (gb || !/^gb/.test(k)) && (other || !/^beam/.test(k)) && (P.columns.some(c => c.sh) || !/^stiff/.test(k)));
   return `<h3>Steel</h3><p class="note" style="margin-top:0">${Q.typical && !Q.mine ? 'Usual sizes only, not an engineer\'s design. Change them to the sizes on the structural drawings.' : Q.from?.length ? 'Bar sizes read from sheet' + (Q.from.length > 1 ? 's ' : ' ') + Q.from.join(', ') + (Q.mine ? ', with your changes' : '') + '.' : 'Bar sizes you put in.'}</p>
   <h3>Show</h3><div class="tree">${has.map(g => `<div data-stg="${esc(g)}" style="opacity:${stHide.has(g) ? 0.45 : 1}"><span><i style="display:inline-block;width:11px;height:11px;border-radius:3px;background:${STC[g] || '#dc2626'};margin-right:7px"></i>${esc(g)}</span><span class="mono">${stHide.has(g) ? 'off' : 'on'}</span></div>`).join('')}</div>
   <h3>Total</h3><div class="qty"><span>All bars</span><b>${kg(B.kg)}</b>${Object.entries(B.size).sort((a, b) => a[0] - b[0]).map(([d, z]) => `<span>${d} mm bars, ${nf(z.len, 0)} m</span><b>${kg(z.kg)}</b>`).join('')}${B.mesh ? `<span>Mesh in floors${/\d/.test(Q.mesh) ? ' (' + esc(Q.mesh) + ')' : ''}</span><b>${nf(B.mesh, 0)} m²</b>` : ''}</div><p class="note">Laps and cutting waste are not added.</p><button class="b" id="stCsv" style="width:100%">Save steel schedule (CSV)</button>
@@ -1543,7 +1544,7 @@ function drawView() {
       cx.setLineDash([]); cx.strokeStyle = blu; for (const q of fl.arrows) { const [x, y] = q.p, [u, w] = q.u, e = [x + u * 1.2, y + w * 1.2]; ln(x, y, ...e); ln(...e, e[0] - u * 0.35 - w * 0.18, e[1] - w * 0.35 + u * 0.18); ln(...e, e[0] - u * 0.35 + w * 0.18, e[1] - w * 0.35 - u * 0.18); if (PLOT || cam.s > 14) text(x - u * 0.3, y - w * 0.3, 'FALL', 0.24, { al: 'center', c: blu, min: 9 }) }
       for (const [x, y] of fl.drains) { const [sx, sy] = W2S(x, y), r = Math.max(PLOT ? 1 : 4, 0.16 * cam.s); cx.beginPath(); cx.arc(sx, sy, r, 0, PI2); cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fill(); cx.stroke(); cx.beginPath(); cx.moveTo(sx - r, sy); cx.lineTo(sx + r, sy); cx.moveTo(sx, sy - r); cx.lineTo(sx, sy + r); cx.stroke() }
       for (const [x, y] of fl.spouts) { const [sx, sy] = W2S(x, y), r = Math.max(PLOT ? 1 : 3, 0.12 * cam.s); cx.fillStyle = blu; cx.fillRect(sx - r, sy - r, 2 * r, 2 * r) } }
-    for (const c of P.columns) { const h = c.s / 2; path([[c.x - h, c.y - h], [c.x + h, c.y - h], [c.x + h, c.y + h], [c.x - h, c.y + h]]); cx.fillStyle = PLOT ? '#000000' : '#a78bfa'; cx.fill() }
+    for (const c of P.columns) if (!c.sh) { path(colPts(c)); cx.fillStyle = PLOT ? '#000000' : '#a78bfa'; cx.fill() }
     const [x0, y0, x1, y1] = [d.bb[0] + 3, d.bb[1] + 3, d.bb[2] - 3, d.bb[3] - 3]; dim(x0, y0 - 1.2, x1, y0 - 1.2, mm(x1 - x0)); dim(x0 - 1.2, y0, x0 - 1.2, y1, mm(y1 - y0)); for (const a of d.rs) if (a.hole) { const xs = a.hole.map(p => p[0]), ys = a.hole.map(p => p[1]); dim(Math.min(...xs), Math.min(...ys) + 1, Math.max(...xs), Math.min(...ys) + 1, mm(Math.max(...xs) - Math.min(...xs))); text((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2, 'OPEN BELOW', 0.5, { al: 'center', c: mute, min: 10 }) }
     text(x0, y1 + 1.6, 'ROOF PLAN', 0.7, { b: 1, min: 11 }); const fl = d.rs.find(a => a.falls)?.falls; if (fl) text(x0, y1 + 1.6 + Math.max(1, 20 / cam.s), [fl.drains.length && fl.drains.length + ' roof drains (circles)', fl.spouts.length && fl.spouts.length + ' spouts to the court (squares)', fl.screed && fl.screed.join(' to ') + ' mm screed laid to falls'].filter(Boolean).join('   ·   '), 0.35, { c: mute, min: 10 }); return }
   const isCut = F.view.t === 'sec', gl = d.gl, maxD = Math.max(1, ...d.seen.map(s => s.d)), quad = c => c.top ? [[c.a, -c.z0], [c.b, -c.z0], [c.b, -c.top[1]], [c.a, -c.top[0]]] : [[c.a, -c.z0], [c.b, -c.z0], [c.b, -c.z1], [c.a, -c.z1]];
@@ -1632,7 +1633,7 @@ function openLibrary() { const mine = libMine(), all = [...mine.map(i => ({ ...i
 document.querySelectorAll('[data-act=lib]').forEach(b => b.onclick = openLibrary);
 
 /* ---------------- the drawing kept with the project ---------------- */
-const IMPORT_V = 8; // raise when the reading of drawings improves: projects read by an older version are offered a rebuild
+const IMPORT_V = 9; // raise when the reading of drawings improves: projects read by an older version are offered a rebuild
 const pdfDB = () => new Promise((ok, no) => { const q = indexedDB.open('ks2-drawings', 1); q.onupgradeneeded = () => q.result.createObjectStore('pdf'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error) });
 async function pdfStore(mode, fn) { const db = await pdfDB(); try { return await new Promise((ok, no) => { const t = db.transaction('pdf', mode), q = fn(t.objectStore('pdf')); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error) }) } finally { db.close() } }
 async function keepDrawing(id, file) { try { await pdfStore('readwrite', s => s.put({ name: file.name, buf: file._buf }, id)); return true } catch (e) { console.warn('keep drawing', e); return false } }
@@ -1751,7 +1752,7 @@ function fillFrom(B, lv, o, from) {
   for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv: at(w), x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t, ...(w.foot != null ? { foot: w.foot } : {}) }) }
   for (const q of B.openings) if (ids[q.wall]) P.openings.push({ ...q, id: uid('O'), wall: ids[q.wall] });
   P.fix ||= []; for (const q of B.fix || []) { const { floor, ...z } = q; P.fix.push({ id: uid('F'), lv: at(q), ...z, w: r3(z.w), d: r3(z.d) }) }
-  for (const c of B.columns || []) P.columns.push({ id: uid('C'), lv: at(c), x: c.x, y: c.y, s: c.s });
+  for (const c of B.columns || []) P.columns.push({ id: uid('C'), lv: at(c), x: c.x, y: c.y, s: c.s, ...(c.sh ? { sh: c.sh, ...(c.pw ? { pw: c.pw } : {}), ...(c.pd ? { pd: c.pd } : {}) } : {}) });
   const pv = q => P.pave.push({ id: uid('A'), lv, ...q }), sT = B.roof?.t || 0.15;
   if (o.roof) for (const b of B.beams || []) pv({ kind: 'beam', name: b.mark, pts: [b.p.map(r3), b.q.map(r3)], w: b.w, d: b.d, top: r3(o.H + sT), over: sT });
   for (const g of B.gbeams || []) pv({ kind: 'beam', ground: true, name: 'Ground beam', pts: [g.p.map(r3), g.q.map(r3)], w: g.w, d: g.d, top: r3(-o.G - (B.found?.depth ?? 0.9) + g.d) });
