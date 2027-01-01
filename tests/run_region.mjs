@@ -1,0 +1,10 @@
+import { regionAt } from '../region.js';
+const A = r => Math.abs(r.reduce((s, [x, y], i) => { const [u, v] = r[(i + 1) % r.length]; return s + x * v - u * y }, 0)) / 2, box = (x, y, w, h) => [[[x, y], [x + w, y]], [[x + w, y], [x + w, y + h]], [[x + w, y + h], [x, y + h]], [[x, y + h], [x, y]]];
+let bad = 0; const ok = (n, v) => { if (!v) { bad++; console.log('FAIL', n) } };
+ok('box', A(regionAt(box(0, 0, 4, 3), [1, 1]).pts) === 12); ok('outside', regionAt(box(0, 0, 4, 3), [9, 9]) === null);
+let r = regionAt([...box(0, 0, 4, 3), [[2, -1], [2, 5]]], [1, 1]); ok('split by a line running past', A(r.pts) === 6);
+r = regionAt([...box(0, 0, 4, 3), ...box(1, 1, 1, 1)], [3, 2]); ok('island', A(r.pts) === 12 && r.holes.length === 1 && A(r.holes[0]) === 1);
+ok('in the island', A(regionAt([...box(0, 0, 4, 3), ...box(1, 1, 1, 1)], [1.5, 1.5]).pts) === 1);
+ok('crossing lines', A(regionAt([[[-1, 0], [5, 0]], [[-1, 3], [5, 3]], [[0, -1], [0, 4]], [[4, -1], [4, 4]]], [1, 1]).pts) === 12);
+ok('open', regionAt(box(0, 0, 4, 3).slice(1), [1, 1]) === null); ok('1 mm gap', !!regionAt([[[0.001, 0], [4, 0]], ...box(0, 0, 4, 3).slice(1)], [1, 1]));
+console.log(bad ? 'FAIL' : 'all good');

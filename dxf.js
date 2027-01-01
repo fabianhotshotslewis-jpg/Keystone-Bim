@@ -14,7 +14,7 @@ export function hexToAci(c) {
   const m = /^#?([0-9a-f]{6})$/i.exec(c || ''); if (!m) return 7; const n = parseInt(m[1], 16), r = n >> 16, g = n >> 8 & 255, b = n & 255;
   let best = 7, bd = Infinity; for (const [k, [R, G, B]] of Object.entries(ACI)) { const d = (r - R) ** 2 + (g - G) ** 2 + (b - B) ** 2; if (d < bd) { bd = d; best = +k } } return best;
 }
-const LTN = { cont: 'CONTINUOUS', dash: 'DASHED', center: 'CENTER', hidden: 'HIDDEN' };
+const LTN = { cont: 'CONTINUOUS', dash: 'DASHED', center: 'CENTER', hidden: 'HIDDEN', dot: 'DOT', dashdot: 'DASHDOT', phantom: 'PHANTOM' };
 export const layerName = s => String(s || '0').replace(/[<>\/\\":;?*|=`,]/g, '_').slice(0, 60) || '0';
 const f4 = v => { const s = (+v || 0).toFixed(4); return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s };
 const deg = a => { let d = a * 180 / Math.PI % 360; if (d < 0) d += 360; return d };
@@ -23,7 +23,7 @@ export function toDXF(prims, layers) {
   const o = [], g = (c, v) => o.push(String(c), String(v));
   g(0, 'SECTION'); g(2, 'HEADER'); g(9, '$ACADVER'); g(1, 'AC1009'); g(9, '$INSUNITS'); g(70, 6); g(0, 'ENDSEC');
   g(0, 'SECTION'); g(2, 'TABLES');
-  const lts = [['CONTINUOUS', 'Solid line', []], ['DASHED', 'Dashed __ __ __', [0.4, -0.2]], ['CENTER', 'Center ____ _ ____', [0.8, -0.15, 0.15, -0.15]], ['HIDDEN', 'Hidden _ _ _', [0.15, -0.1]]];
+  const lts = [['CONTINUOUS', 'Solid line', []], ['DASHED', 'Dashed __ __ __', [0.4, -0.2]], ['CENTER', 'Center ____ _ ____', [0.8, -0.15, 0.15, -0.15]], ['HIDDEN', 'Hidden _ _ _', [0.15, -0.1]], ['DOT', 'Dot . . . .', [0.03, -0.12]], ['DASHDOT', 'Dash dot __ . __', [0.5, -0.12, 0.03, -0.12]], ['PHANTOM', 'Phantom ____ _ _', [0.9, -0.15, 0.2, -0.15, 0.2, -0.15]]];
   g(0, 'TABLE'); g(2, 'LTYPE'); g(70, lts.length);
   for (const [n, d, p] of lts) { g(0, 'LTYPE'); g(2, n); g(70, 0); g(3, d); g(72, 65); g(73, p.length); g(40, f4(p.reduce((s, v) => s + Math.abs(v), 0))); for (const v of p) g(49, f4(v)) }
   g(0, 'ENDTAB');
@@ -34,7 +34,7 @@ export function toDXF(prims, layers) {
   const head = (t, p) => { g(0, t); g(8, layerName(p.layer)); if (p.color) g(62, hexToAci(p.color)); if (p.lt && LTN[p.lt] && p.lt !== 'cont') g(6, LTN[p.lt]) };
   for (const p of prims) {
     if (p.t === 'line') { head('LINE', p); g(10, f4(p.x1)); g(20, f4(-p.y1)); g(30, 0); g(11, f4(p.x2)); g(21, f4(-p.y2)); g(31, 0) }
-    else if (p.t === 'poly') { if (p.pts.length < 2) continue; head('POLYLINE', p); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, p.closed ? 1 : 0); for (const [x, y] of p.pts) { g(0, 'VERTEX'); g(8, layerName(p.layer)); g(10, f4(x)); g(20, f4(-y)); g(30, 0) } g(0, 'SEQEND'); g(8, layerName(p.layer)) }
+    else if (p.t === 'poly') { if (p.pts.length < 2) continue; head('POLYLINE', p); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, p.closed ? 1 : 0); if (p.w) { g(40, f4(p.w)); g(41, f4(p.w)) } for (const [x, y] of p.pts) { g(0, 'VERTEX'); g(8, layerName(p.layer)); g(10, f4(x)); g(20, f4(-y)); g(30, 0) } g(0, 'SEQEND'); g(8, layerName(p.layer)) }
     else if (p.t === 'circle') { head('CIRCLE', p); g(10, f4(p.cx)); g(20, f4(-p.cy)); g(30, 0); g(40, f4(p.r)) }
     else if (p.t === 'arc') { head('ARC', p); g(10, f4(p.cx)); g(20, f4(-p.cy)); g(30, 0); g(40, f4(p.r)); g(50, f4(deg(-p.a1))); g(51, f4(deg(-p.a0))) }
     else if (p.t === 'text') { if (!p.s) continue; head('TEXT', p); g(10, f4(p.x)); g(20, f4(-p.y)); g(30, 0); g(40, f4(p.h)); g(1, String(p.s).replace(/[\r\n]+/g, ' ')); if (p.rot) g(50, f4(deg(-p.rot))) }
@@ -70,7 +70,7 @@ export function parseDXF(text) {
   const val = (g, c, d) => { const x = g.find(p => p[0] === c); return x ? x[1] : d };
   const num = (g, c, d = 0) => { const x = g.find(p => p[0] === c); return x ? parseFloat(x[1]) : d };
   const all = (g, c) => g.filter(p => p[0] === c).map(p => parseFloat(p[1]));
-  const common = g => { const o = { layer: val(g, 8, '0').trim() }, c = parseInt(val(g, 62, '256'), 10); if (c > 0 && c < 256) o.color = aciToHex(c); const lt = (val(g, 6, '') || '').trim().toUpperCase(); if (/DASH/.test(lt)) o.lt = 'dash'; else if (/CENT/.test(lt)) o.lt = 'center'; else if (/HID/.test(lt)) o.lt = 'hidden'; return o };
+  const common = g => { const o = { layer: val(g, 8, '0').trim() }, c = parseInt(val(g, 62, '256'), 10); if (c > 0 && c < 256) o.color = aciToHex(c); const lt = (val(g, 6, '') || '').trim().toUpperCase(); if (/DASH/.test(lt)) o.lt = 'dash'; else if (/CENT/.test(lt)) o.lt = 'center'; else if (/HID/.test(lt)) o.lt = 'hidden'; else if (/PHAN/.test(lt)) o.lt = 'phantom'; else if (/^DOT/.test(lt)) o.lt = 'dot'; return o };
   function readList(k, stop) {
     const out = [];
     while (k < pr.length && !stop(k)) {
