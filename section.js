@@ -1,6 +1,7 @@
 // KRONOS — sections and elevations worked out from the model (no DOM).
 // A view looks along `look` from a line on the plan. What the line passes through is cut; what lies behind is seen, nearest last.
 // Result is in view coordinates: u to the right, z up (metres, project datum).
+import { railBits } from './porch.js';
 import { wallParts, corners } from './retain.js';
 import { partsOf } from './stairs.js';
 import { pitched } from './roofs.js';
@@ -16,7 +17,7 @@ export function solids(P) {
     for (const e of extendedWalls(P, lv.id)) { const w = e.w, H = wallH(P, w), ops = openingsOf(P, w.id).map(o => { const at = k => [w.x1 + e.ux * k, w.y1 + e.uy * k]; return { o, p: at(o.off - o.w / 2), q: at(o.off + o.w / 2), z0: e0 + o.sill, z1: e0 + Math.min(H, o.sill + o.h) } });
       out.push({ m: w.type === 'rc250' ? 'rc' : 'block', poly: quad(e.ax, e.ay, e.bx, e.by, w.t), z0: e0, z1: e0 + H, ops, axis: [e.ux, e.uy], id: w.id });
       if (i === 0) { const t = FD?.strips.find(x => x.w === w), zb = t ? t.top : lv.elev + Math.min(-sT, fs.gl); if (e0 - sT - zb > 0.01) out.push({ m: 'block', below: true, poly: quad(e.ax, e.ay, e.bx, e.by, w.t), z0: zb, z1: e0 - sT }) } }
-    for (const c of P.columns) if (c.lv === lv.id) { const pad = i === 0 && FD?.pads.find(p => p.c === c); out.push({ m: 'rc', ...(c.sh ? { stiff: true } : {}), poly: colPts(c), z0: pad ? pad.top : i === 0 ? Math.min(e0, e0 + foundSet(P).gl) : e0, z1: e0 + lv.height }) }
+    for (const c of P.columns) if (c.lv === lv.id) { const pad = i === 0 && FD?.pads.find(p => p.c === c); out.push({ m: 'rc', ...(c.sh ? { stiff: true } : {}), poly: colPts(c), z0: pad ? pad.top : i === 0 ? Math.min(e0, e0 + foundSet(P).gl) : e0, z1: e0 + (c.h || lv.height) }) }
     for (const r of slabFor(P, lv.id)) { const poly = [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]]; out.push({ m: 'rc', g: 'slab' + i, poly, z0: e0 - sT, z1: e0 }) } if (i === lvs.length - 1 && P.settings?.roofSlab !== false) for (const r of slabFor(P, lv.id, true)) out.push({ m: 'rc', g: 'roof', poly: [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]], z0: e0 + lv.height, z1: e0 + lv.height + sT }) });
   for (const t of FD?.strips || []) out.push({ m: 'rc', found: true, g: 'foot' + t.bot.toFixed(2) + t.top.toFixed(2), poly: quad(t.ax, t.ay, t.bx, t.by, t.fw), z0: t.bot, z1: t.top });
   for (const t of FD?.strips || []) if (t.sub && !t.bare) out.push({ m: 'block', found: true, poly: quad(t.ax, t.ay, t.bx, t.by, t.w.t), z0: t.top, z1: lvs[0].elev - sT });
@@ -29,6 +30,7 @@ export function solids(P) {
     else if (a.kind === 'parts') { if (a.mat !== 'mark' && a.name !== 'Roof laths') for (const m of a.m) { const c = corners(m).c, up = Math.hypot(m[3] - m[0], m[4] - m[1]) < 0.01, h = Math.max(m[6], 0.02) / 2; out.push({ m: 'rc', poly: up ? [[m[0] - h, m[1] - h], [m[0] + h, m[1] - h], [m[0] + h, m[1] + h], [m[0] - h, m[1] + h]] : quad(m[0], m[1], m[3], m[4], m[6]), z0: b + Math.min(...c.map(p => p[2])), z1: b + Math.max(...c.map(p => p[2])) }) } }
     else if (a.kind === 'ramp') out.push({ m: 'rc', poly: a.pts, z0: b + Math.min(a.low, a.high) - t, zt: [a.low, a.low, a.high, a.high].map(v => b + v), z1: b + Math.max(a.low, a.high) });
     else if (a.kind === 'beam') out.push({ m: 'rc', found: a.ground && !a.show, poly: quad(...a.pts[0], ...a.pts[1], a.w), z0: b + a.top - a.d, z1: b + a.top - (a.over || 0) });
+    else if (a.kind === 'rail' && a.st) { const [p, q] = a.pts, L = D(q[0] - p[0], q[1] - p[1]) || 1, u = [(q[0] - p[0]) / L, (q[1] - p[1]) / L], at = k => [p[0] + u[0] * k, p[1] + u[1] * k]; for (const [s0, s1, z0, z1, w, m] of railBits(a)) out.push({ m: m === 'block' ? 'block' : 'rc', poly: quad(...at(s0), ...at(s1), w), z0: b + a.base + z0, z1: b + a.base + z1 }) }
     else if (a.kind === 'rail') out.push({ m: 'rail', poly: quad(...a.pts[0], ...a.pts[1], 0.04), z0: b + Math.min(a.base, a.base2 ?? a.base), z1: b + Math.min(a.base, a.base2 ?? a.base) + a.h, rail: a.pts, bars: a.bars });
     else if (a.kind === 'roof') { out.push({ m: 'rc', g: 'roof', note: a.falls?.screed ? a.falls.screed.join(' to ') + ' mm screed laid to falls, on ' + Math.round(t * 1000) + ' mm concrete roof slab' : '', poly: a.pts, hole: a.hole, z0: b + a.base, z1: b + a.base + t }); if (a.up > 0.02) for (const r of [a.pts, a.hole]) if (r) { const ins = r === a.hole ? -1 : 1, cx = r.reduce((s, p) => s + p[0], 0) / r.length, cy = r.reduce((s, p) => s + p[1], 0) / r.length; r.forEach((p, i) => { const q = r[(i + 1) % r.length], L = D(q[0] - p[0], q[1] - p[1]) || 1; let nx = -(q[1] - p[1]) / L, ny = (q[0] - p[0]) / L; if ((cx - p[0]) * nx + (cy - p[1]) * ny < 0) { nx = -nx; ny = -ny } const o = 0.075 * ins; out.push({ m: 'block', g: 'up', poly: quad(p[0] + nx * o, p[1] + ny * o, q[0] + nx * o, q[1] + ny * o, 0.15), z0: b + a.base + t, z1: b + a.base + t + a.up }) }) } }
     else out.push({ m: 'rc', poly: a.pts, hole: a.hole, z0: b + a.top - t, z1: b + a.top, pave: true }) }
