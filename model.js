@@ -1,6 +1,7 @@
 // KEYSTONE studio — project model and shared geometry (no DOM, no three.js).
 // Plan coordinates are metres: x to the right (east), y down the screen (south).
 import { slabOutline } from './trace.js';
+import { wellsIn, stairVol } from './stairs.js';
 
 export const WALL_TYPES = {
   b150: { name: '150 mm block + render', t: 0.20 },
@@ -59,11 +60,11 @@ export function extendedWalls(P, lv) {
 
 // Slab rectangles for a level (enclosed rooms + walls), from the same routine KEYSTONE uses on PDFs.
 const slabMemo = new Map();
-export function slabFor(P, lv) {
-  const key = JSON.stringify([lv, P.walls.filter(w => w.lv === lv).map(w => [w.id, w.x1, w.y1, w.x2, w.y2, w.t]), P.openings.map(o => [o.wall, o.off, o.w])]), hit = slabMemo.get(key); if (hit) return hit;
-  const out = slabOf(P, lv); if (slabMemo.size > 11) slabMemo.delete(slabMemo.keys().next().value); slabMemo.set(key, out); return out;
+export function slabFor(P, lv, roof = false) { // roof: the slab over this storey, which stairs do not come through
+  const key = JSON.stringify([lv, P.walls.filter(w => w.lv === lv).map(w => [w.id, w.x1, w.y1, w.x2, w.y2, w.t]), P.openings.map(o => [o.wall, o.off, o.w]), roof ? 0 : wellsIn(P, lv)]), hit = slabMemo.get(key); if (hit) return hit;
+  const out = slabOf(P, lv, roof); if (slabMemo.size > 11) slabMemo.delete(slabMemo.keys().next().value); slabMemo.set(key, out); return out;
 }
-function slabOf(P, lv) {
+function slabOf(P, lv, roof) {
   const ws = extendedWalls(P, lv).map(e => ({ x0: e.ax, z0: e.ay, x1: e.bx, z1: e.by, t: e.w.t }));
   if (!ws.length) return [];
   const ops = P.openings.map(o => { const w = P.walls.find(x => x.id === o.wall); if (!w || w.lv !== lv) return null; const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
@@ -72,6 +73,10 @@ function slabOf(P, lv) {
   for (const e of extendedWalls(P, lv)) { const h = e.w.t / 2, nx = -e.uy * h, ny = e.ux * h;
     for (const [px, py] of [[e.ax + nx, e.ay + ny], [e.ax - nx, e.ay - ny], [e.bx + nx, e.by + ny], [e.bx - nx, e.by - ny]]) { x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py) } }
   const R = slabOutline(ws, ops, 800, 0.9), out = R.map(r => ({ x0: Math.max(r.x0, x0), x1: Math.min(r.x1, x1), z0: Math.max(r.z0, y0), z1: Math.min(r.z1, y1) })).filter(r => r.x1 - r.x0 > 0.01 && r.z1 - r.z0 > 0.01);
+  // stairs coming up through this floor need an opening in it
+  const W = roof ? [] : wellsIn(P, lv); if (W.length) { const inn = (p, r) => { let on = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) if ((r[i][1] > p[1]) !== (r[j][1] > p[1]) && p[0] < (r[j][0] - r[i][0]) * (p[1] - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) on = !on; return on };
+    if (R.polys?.length) { out.polys = R.polys.map(q => ({ ...q, holes: [...(q.holes || []), ...W.filter(w => w.every(p => inn(p, q.pts)))] })); return out }
+    let S = out; for (const w of W) { const b = [Math.min(...w.map(p => p[0])), Math.min(...w.map(p => p[1])), Math.max(...w.map(p => p[0])), Math.max(...w.map(p => p[1]))]; S = S.flatMap(r => b[2] <= r.x0 || b[0] >= r.x1 || b[3] <= r.z0 || b[1] >= r.z1 ? [r] : [{ ...r, x1: Math.max(r.x0, b[0]) }, { ...r, x0: Math.min(r.x1, b[2]) }, { ...r, x0: Math.max(r.x0, b[0]), x1: Math.min(r.x1, b[2]), z1: Math.max(r.z0, b[1]) }, { ...r, x0: Math.max(r.x0, b[0]), x1: Math.min(r.x1, b[2]), z0: Math.min(r.z1, b[3]) }].filter(q => q.x1 - q.x0 > 0.01 && q.z1 - q.z0 > 0.01)) } return S }
   if (R.polys?.length) out.polys = R.polys; return out;
 }
 
@@ -83,8 +88,8 @@ export function quantities(P) {
   q.stiff = q.stiffVol = 0; for (const c of P.columns) { const v = colArea(c) * level(P, c.lv).height; if (c.sh) { q.stiff++; q.stiffVol += v; q.wallVol -= v } else { q.cols++; q.colVol += v } }
   for (const l of P.levels) q.slabArea += slabFor(P, l.id).reduce((s, r) => s + (r.x1 - r.x0) * (r.z1 - r.z0), 0);
   const pa = pts => Math.abs(pts.reduce((s, [x, y], i) => { const [x2, y2] = pts[(i + 1) % pts.length]; return s + x * y2 - x2 * y }, 0)) / 2;
-  q.paveArea = 0; q.paveVol = 0; q.ramps = 0; q.rampVol = 0; q.roofArea = 0; q.roofVol = 0; q.railLen = 0; q.beamLen = q.beamVol = q.gbLen = q.gbVol = 0;
-  for (const a of P.pave || []) { const A = pa(a.pts) - (a.hole ? pa(a.hole) : 0), t = a.t ?? 0.15; if (a.kind === 'beam') { const L = Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]); if (a.ground) { q.gbLen += L; q.gbVol += L * a.w * a.d } else { q.beamLen += L; q.beamVol += L * a.w * (a.d - (a.over || 0)) } } else if (a.kind === 'rail') { q.railLen += Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]) } else if (a.kind === 'roof') { q.roofArea += A; q.roofVol += A * t } else if (a.kind === 'ramp') { if (!a.side) q.ramps++; q.rampVol += A * t } else { q.paveArea += A; q.paveVol += A * t } }
+  q.paveArea = 0; q.paveVol = 0; q.ramps = 0; q.rampVol = 0; q.stairs = 0; q.stairVol = 0; q.roofArea = 0; q.roofVol = 0; q.railLen = 0; q.beamLen = q.beamVol = q.gbLen = q.gbVol = 0;
+  for (const a of P.pave || []) { const A = pa(a.pts) - (a.hole ? pa(a.hole) : 0), t = a.t ?? 0.15; if (a.kind === 'beam') { const L = Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]); if (a.ground) { q.gbLen += L; q.gbVol += L * a.w * a.d } else { q.beamLen += L; q.beamVol += L * a.w * (a.d - (a.over || 0)) } } else if (a.kind === 'rail') { q.railLen += Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]) } else if (a.kind === 'roof') { q.roofArea += A; q.roofVol += A * t } else if (a.kind === 'stair') { q.stairs++; q.stairVol += stairVol(a) } else if (a.kind === 'ramp') { if (!a.side) q.ramps++; q.rampVol += A * t } else { q.paveArea += A; q.paveVol += A * t } }
   return q;
 }
 
@@ -123,6 +128,6 @@ export function ceilingsOf(P) {
   const d = P.settings?.ceilD || 0; if (!(d > 0.02)) return []; const top = [...P.levels].sort((a, b) => b.elev - a.elev)[0]; if (!top) return [];
   const inset = (r, k) => { const n = r.length, A = r.reduce((s, [x, y], i) => { const [x2, y2] = r[(i + 1) % n]; return s + x * y2 - x2 * y }, 0) > 0 ? 1 : -1, L = r.map((p, i) => { const q = r[(i + 1) % n], l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, nx = -(q[1] - p[1]) / l * k * A, ny = (q[0] - p[0]) / l * k * A; return { x: p[0] + nx, y: p[1] + ny, dx: (q[0] - p[0]) / l, dy: (q[1] - p[1]) / l } }); return L.map((b, i) => { const a = L[(i + n - 1) % n], D = a.dx * b.dy - a.dy * b.dx; if (Math.abs(D) < 1e-6) return [b.x, b.y]; const t = ((b.x - a.x) * b.dy - (b.y - a.y) * b.dx) / D; return [a.x + a.dx * t, a.y + a.dy * t] }) };
   const out = [], rf = (P.pave || []).filter(a => a.kind === 'roof'), t = P.settings.ceilT || 0.05; for (const a of rf) { const lv = level(P, a.lv) || top, z0 = lv.elev + a.base - d; out.push({ pts: inset(a.pts, 0.36), holes: a.hole ? [inset(a.hole, -0.16)] : [], z0, z1: z0 + t }) }
-  if (!rf.length) { const S = slabFor(P, top.id), z0 = top.elev + top.height - d; if (S.polys) for (const q of S.polys) out.push({ pts: inset(q.pts, 0.05), holes: q.holes, z0, z1: z0 + t }); else for (const r of S) out.push({ pts: [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]], holes: [], z0, z1: z0 + t }) }
+  if (!rf.length) { const S = slabFor(P, top.id, true), z0 = top.elev + top.height - d; if (S.polys) for (const q of S.polys) out.push({ pts: inset(q.pts, 0.05), holes: q.holes, z0, z1: z0 + t }); else for (const r of S) out.push({ pts: [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]], holes: [], z0, z1: z0 + t }) }
   return out;
 }

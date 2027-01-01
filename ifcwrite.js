@@ -1,4 +1,5 @@
 // KEYSTONE studio — IFC4 file writer (plain STEP text). Plan y (south) becomes IFC -Y (north up).
+import { partsOf, profile, railsOf } from './stairs.js';
 import { extendedWalls, openingsOf, slabFor, wallH, WALL_TYPES, foundations } from './model.js';
 
 export function writeIFC(P) {
@@ -85,6 +86,11 @@ export function writeIFC(P) {
           const bars = a.kind === 'rail' ? Array.from({ length: a.bars || 3 }, (_, i) => (i + 1) / (a.bars || 3)).map(k => [a.base + a.h * k - 0.04, 0.04, 0.04]) : [[a.base + t2, a.up, 0.15]];
           for (const [z, h, w] of bars) { const pr = put(`IFCRECTANGLEPROFILEDEF(.AREA.,$,${put(`IFCAXIS2PLACEMENT2D(${pt(len / 2, 0)},$)`)},${f(len)},${f(w)})`); sols.push(put(`IFCEXTRUDEDAREASOLID(${pr},${put(`IFCAXIS2PLACEMENT3D(${pt(p[0], -p[1], z)},${Z},${dir(ux, uy, 0)})`)},${Z},${f(h)})`)) } }
         inside.push(put(a.kind === 'rail' ? `IFCRAILING(${guid()},${oh},${str('Handrail')},$,$,${place(stPl, 0, 0, 0)},${shape(sols)},$,.HANDRAIL.)` : `IFCWALL(${guid()},${oh},${str('Roof upstand')},$,$,${place(stPl, 0, 0, 0)},${shape(sols)},$,.PARAPET.)`)); if (a.kind === 'rail') continue }
+      if (a.kind === 'stair') { const q = partsOf(a), runUp = (fl, P2, y, w) => { // plan y runs down, so across the stair in IFC is (v.x, -v.y); the shape's own up must come out as Z, which fixes which side it grows from
+          const u = [fl.u[0], -fl.u[1]], ac = [u[1], -u[0]], V = [fl.v[0], -fl.v[1]], o = [fl.o[0] + V[0] * y - ac[0] * w / 2, -fl.o[1] + V[1] * y - ac[1] * w / 2], pr = put(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,${put(`IFCPOLYLINE((${[...P2, P2[0]].map(p => pt(p[0], p[1])).join(',')}))`)})`), ax = put(`IFCAXIS2PLACEMENT3D(${pt(o[0], o[1], 0)},${dir(ac[0], ac[1], 0)},${dir(u[0], u[1], 0)})`); return put(`IFCEXTRUDEDAREASOLID(${pr},${ax},${dir(0, 0, 1)},${f(w)})`) };
+        const sols = q.fl.map(k => runUp(k, profile(k, t2, a.solid), 0, a.w)).concat(q.land.map(l => put(`IFCEXTRUDEDAREASOLID(${put(`IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,${poly(l.pts)})`)},${put(`IFCAXIS2PLACEMENT3D(${pt(0, 0, l.top - t2)},$,$)`)},${Z},${f(t2)})`)));
+        inside.push(put(`IFCSTAIR(${guid()},${oh},${str('Stair ' + Math.round(a.w * 1000) + ' wide, ' + a.n + ' risers')},$,$,${place(stPl, 0, 0, 0)},${shape(sols)},$,${a.form === 'U' ? '.HALF_TURN_STAIR.' : a.form === 'L' ? '.QUARTER_TURN_STAIR.' : '.STRAIGHT_RUN_STAIR.'})`));
+        const rs = railsOf(a); if (rs.length) inside.push(put(`IFCRAILING(${guid()},${oh},${str('Stair handrail')},$,$,${place(stPl, 0, 0, 0)},${shape(rs.map(r => runUp(r.f, r.P, r.y, r.w)))},$,.HANDRAIL.)`)); continue }
       if (a.kind === 'ramp') {
         const lo = [(a.pts[0][0] + a.pts[1][0]) / 2, -(a.pts[0][1] + a.pts[1][1]) / 2], hi = [(a.pts[2][0] + a.pts[3][0]) / 2, -(a.pts[2][1] + a.pts[3][1]) / 2];
         const run = Math.hypot(hi[0] - lo[0], hi[1] - lo[1]) || 1, ux = (hi[0] - lo[0]) / run, uy = (hi[1] - lo[1]) / run, nx = uy, ny = -ux, w = a.w || Math.hypot(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1]);
@@ -104,7 +110,7 @@ export function writeIFC(P) {
       inside.push(put(`IFCSLAB(${guid()},${oh},${str(li === 0 ? 'Ground floor slab' : lv.name + ' floor slab')},$,$,${spl},${shape(rects.map(r => box(r.x1 - r.x0, r.z1 - r.z0, t, (r.x0 + r.x1) / 2, -(r.z0 + r.z1) / 2, -t)))},$,.FLOOR.)`));
       if (li === lvls.length - 1 && P.settings?.roofSlab !== false) {
         const rpl = place(stPl, 0, 0, lv.height);
-        inside.push(put(`IFCSLAB(${guid()},${oh},${str('Roof slab')},$,$,${rpl},${shape(rects.map(r => box(r.x1 - r.x0, r.z1 - r.z0, t, (r.x0 + r.x1) / 2, -(r.z0 + r.z1) / 2, 0)))},$,.ROOF.)`));
+        inside.push(put(`IFCSLAB(${guid()},${oh},${str('Roof slab')},$,$,${rpl},${shape(slabFor(P, lv.id, true).map(r => box(r.x1 - r.x0, r.z1 - r.z0, t, (r.x0 + r.x1) / 2, -(r.z0 + r.z1) / 2, 0)))},$,.ROOF.)`));
       }
     }
     if (li === 0) { const F = foundations(P); if (F.s.on !== false) {

@@ -1,4 +1,5 @@
 // KEYSTONE — where you can stand and what faces what: used for walking inside the building and for painting (no DOM).
+import { stairAt } from './stairs.js';
 import { openingsOf, wallLen, slabFor, foundSet, level } from './model.js';
 const D = Math.hypot;
 const segD = (x, y, s) => { const dx = s.bx - s.ax, dy = s.by - s.ay, L = dx * dx + dy * dy; let t = L ? ((x - s.ax) * dx + (y - s.ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t; return D(x - s.ax - dx * t, y - s.ay - dy * t) };
@@ -15,7 +16,7 @@ export const hits = (bs, x, y, r) => bs.some(b => segD(x, y, b) < b.r + r);
 export function standing(P, lv, x, y, from, slabs) {
   const l = level(P, lv), lows = [...P.levels].sort((a, b) => a.elev - b.elev), gl = lows[0].elev + foundSet(P).gl, c = []; if (lv === lows[0].id) c.push(gl);
   if ((slabs || slabFor(P, lv)).some(r => x > r.x0 && x < r.x1 && y > r.z0 && y < r.z1)) c.push(l.elev);
-  for (const a of P.pave || []) { if (a.lv !== lv || !['ramp', 'paving', undefined].includes(a.kind) || !inPoly(x, y, a.pts) || a.hole && inPoly(x, y, a.hole)) continue; if (a.kind !== 'ramp') { c.push(l.elev + a.top); continue } const lo = [(a.pts[0][0] + a.pts[1][0]) / 2, (a.pts[0][1] + a.pts[1][1]) / 2], hi = [(a.pts[2][0] + a.pts[3][0]) / 2, (a.pts[2][1] + a.pts[3][1]) / 2], L2 = (hi[0] - lo[0]) ** 2 + (hi[1] - lo[1]) ** 2 || 1, t = Math.max(0, Math.min(1, ((x - lo[0]) * (hi[0] - lo[0]) + (y - lo[1]) * (hi[1] - lo[1])) / L2)); c.push(l.elev + a.low + (a.high - a.low) * t) }
+  for (const a of P.pave || []) { if (a.lv !== lv || !['ramp', 'paving', 'stair', undefined].includes(a.kind) || a.kind !== 'stair' && !inPoly(x, y, a.pts) || a.hole && inPoly(x, y, a.hole)) continue; if (a.kind !== 'ramp') { if (a.kind === 'stair') { const z = stairAt(a, x, y); if (z != null) c.push(l.elev + z); continue } c.push(l.elev + a.top); continue } const lo = [(a.pts[0][0] + a.pts[1][0]) / 2, (a.pts[0][1] + a.pts[1][1]) / 2], hi = [(a.pts[2][0] + a.pts[3][0]) / 2, (a.pts[2][1] + a.pts[3][1]) / 2], L2 = (hi[0] - lo[0]) ** 2 + (hi[1] - lo[1]) ** 2 || 1, t = Math.max(0, Math.min(1, ((x - lo[0]) * (hi[0] - lo[0]) + (y - lo[1]) * (hi[1] - lo[1])) / L2)); c.push(l.elev + a.low + (a.high - a.low) * t) }
   const ok = c.filter(v => from == null || v <= from + 0.45); return ok.length ? Math.max(...ok) : c.length ? Math.min(...c) : l.elev }
 
 // a grid of a storey: free ground, and how far each free cell is from a wall
