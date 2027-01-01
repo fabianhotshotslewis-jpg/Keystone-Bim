@@ -45,11 +45,12 @@ export const wallH = (P, w) => w.h || level(P, w.lv)?.height || 3;
 export const openingsOf = (P, wid) => P.openings.filter(o => o.wall === wid).sort((a, b) => a.off - b.off);
 
 // Each wall's drawn outline is stretched at ends that meet another wall's end, so corners close cleanly.
-export function extendedWalls(P, lv) {
+// an invisible wall still closes its room and carries the floor, but is not built: only the slab asks for it (all)
+export function extendedWalls(P, lv, all = false) {
   const ws = P.walls.filter(w => w.lv === lv), out = [];
   const near = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by) < 0.01;
   for (const w of ws) {
-    const L = wallLen(w); if (L < 0.01) continue;
+    const L = wallLen(w); if (L < 0.01 || w.inv && !all) continue;
     const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
     let eA = 0, eB = 0;
     for (const o of ws) { if (o === w) continue;
@@ -71,12 +72,12 @@ export function slabFor(P, lv, roof = false) { // roof: the slab over this store
   const out = slabOf(P, lv, roof); if (slabMemo.size > 11) slabMemo.delete(slabMemo.keys().next().value); slabMemo.set(key, out); return out;
 }
 function slabOf(P, lv, roof) {
-  const ws = extendedWalls(P, lv).map(e => ({ x0: e.ax, z0: e.ay, x1: e.bx, z1: e.by, t: e.w.t }));
+  const ws = extendedWalls(P, lv, true).map(e => ({ x0: e.ax, z0: e.ay, x1: e.bx, z1: e.by, t: e.w.t }));
   if (!ws.length) return [];
   const ops = P.openings.map(o => { const w = P.walls.find(x => x.id === o.wall); if (!w || w.lv !== lv) return null; const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
     return { x0: w.x1 + ux * (o.off - o.w / 2), z0: w.y1 + uy * (o.off - o.w / 2), x1: w.x1 + ux * (o.off + o.w / 2), z1: w.y1 + uy * (o.off + o.w / 2), t: w.t } }).filter(Boolean);
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const e of extendedWalls(P, lv)) { const h = e.w.t / 2, nx = -e.uy * h, ny = e.ux * h;
+  for (const e of extendedWalls(P, lv, true)) { const h = e.w.t / 2, nx = -e.uy * h, ny = e.ux * h;
     for (const [px, py] of [[e.ax + nx, e.ay + ny], [e.ax - nx, e.ay - ny], [e.bx + nx, e.by + ny], [e.bx - nx, e.by - ny]]) { x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py) } }
   const R = slabOutline(ws, ops, 800, 0.9), out = R.map(r => ({ x0: Math.max(r.x0, x0), x1: Math.min(r.x1, x1), z0: Math.max(r.z0, y0), z1: Math.min(r.z1, y1) })).filter(r => r.x1 - r.x0 > 0.01 && r.z1 - r.z0 > 0.01);
   // stairs coming up through this floor need an opening in it
@@ -88,7 +89,7 @@ function slabOf(P, lv, roof) {
 
 export function quantities(P) {
   const q = { wallLen: 0, wallArea: 0, wallVol: 0, doors: 0, windows: 0, openArea: 0, cols: 0, colVol: 0, slabArea: 0 };
-  for (const w of P.walls) { const L = wallLen(w), h = wallH(P, w), oa = openingsOf(P, w.id).reduce((s, o) => s + o.w * Math.min(o.h, h - o.sill), 0);
+  for (const w of P.walls) { if (w.inv) continue; const L = wallLen(w), h = wallH(P, w), oa = openingsOf(P, w.id).reduce((s, o) => s + o.w * Math.min(o.h, h - o.sill), 0);
     q.wallLen += L; q.wallArea += L * h - oa; q.wallVol += (L * h - oa) * w.t }
   for (const o of P.openings) { o.kind === 'door' ? q.doors++ : q.windows++; q.openArea += o.w * o.h }
   q.stiff = q.stiffVol = 0; for (const c of P.columns) { const v = colArea(c) * colH(P, c); if (c.sh) { q.stiff++; q.stiffVol += v; q.wallVol -= v } else { q.cols++; q.colVol += v } }
@@ -102,7 +103,7 @@ export function quantities(P) {
 // ---- foundations worked out from the lowest storey's walls and columns ----
 export const FOUND0 = { on: true, fw: 0.6, fd: 0.25, gl: -0.15, depth: 0.9, pw: 1.2, pd: 0.3, blind: 0.05, part: false };
 export const foundSet = P => ({ ...FOUND0, ...(P.found || {}) });
-export const hasFooting = (P, w) => w.foot === true || w.foot === 'own' || (w.foot !== false && (w.type !== 'b100' || foundSet(P).part));
+export const hasFooting = (P, w) => !w.inv && (w.foot === true || w.foot === 'own' || (w.foot !== false && (w.type !== 'b100' || foundSet(P).part)));
 export function foundations(P) {
   const s = foundSet(P), lv = [...P.levels].sort((a, b) => a.elev - b.elev)[0], slabT = P.settings?.slabT || 0.15;
   const out = { s, lv: lv?.id, strips: [], pads: [], q: null }; if (!lv) return out;
