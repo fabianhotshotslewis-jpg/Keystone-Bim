@@ -38,7 +38,7 @@ export async function analyse(page, s, OPS) {
   const W = s.vp.width, H = s.vp.height, raw = await extract(page, OPS);
   const box = { x0: 0, y0: 0, x1: W, y1: H };
   if (s.lab && s.lab.x > W * 0.7) box.x1 = s.lab.x - 15; else if (s.lab && s.lab.y > H * 0.7) box.y1 = s.lab.y - 15;
-  const data = { segs: raw.segs.filter(g => Math.hypot(g.x1 - g.x0, g.y1 - g.y0) < Math.max(W, H) * 0.45), arcs: raw.arcs };
+  const data = { segs: raw.segs.filter(g => Math.hypot(g.x1 - g.x0, g.y1 - g.y0) < Math.max(W, H) * 0.45), arcs: raw.arcs, fills: raw.fills, all: raw.segs };
   const sc = await findScale(page, data, box);
   const printed = (s.items.map(i => i.s.match(/^1\s?:\s?(\d{2,4})$/)).find(Boolean) || [])[1];
   const ratio = sc?.ratio || (printed ? +printed : null);
@@ -77,13 +77,18 @@ function scan(s, data, box, mpu, minLen = 12) {
     if (!thin) for (const o of r.openings) allOpen.push(o) }
   // opening tags (D1, W3 …) in metres
   const tags = s.items.filter(i => /^[A-Z]?[DW]\d{1,2}[A-Z]?$/i.test(i.s)).map(i => ({ s: i.s.toUpperCase(), k: i.s.toUpperCase().replace(/^[A-Z](?=[DW])/, '')[0], ...toM(i.x + i.w / 2, i.y - i.h / 2) }));
-  const labels = s.items.filter(i => i.h >= 8 && /[A-Z]{3,}/.test(i.s) && i.s.length <= 30 && !/PLAN|SCALE|SLAB|CONCRETE|FINISH|MESH|COLOR|CLIENT|NOTE|SEE |DETAIL|SECTION/i.test(i.s) && i.x < box.x1).map(i => ({ s: i.s.toUpperCase(), ...toM(i.x, i.y) }));
+  const labels = s.items.filter(i => i.h >= 8 && /[A-Z]{3,}/.test(i.s) && i.s.length <= 30 && !/PLAN|SCALE|SLAB|CONCRETE|FINISH|MESH|COLOR|CLIENT|NOTE|SEE |DETAIL|SECTION/i.test(i.s) && i.x < box.x1).map(i => ({ s: i.s.toUpperCase(), h: i.h * mpu, rot: !!i.rot, ...toM(i.x, i.y) }));
   const pieces = all.map(w => ({ ...line(w), kind: w.col ? 'pier' : 'wall' }));
   const opens = allOpen.map(o => ({ ...line(o), kind: o.kind }));
   // every drawn line in metres, by direction, to check what is drawn in a gap between two wall pieces
   const raw = {}; for (const g of data.segs) { if (g.x0 < box.x0 || g.x0 > box.x1 || g.y0 < box.y0 || g.y0 > box.y1) continue; const A = toM(g.x0, g.y0), B = toM(g.x1, g.y1); if (Math.hypot(B.x - A.x, B.z - A.z) < 0.05) continue;
     const l = line({ x0: A.x, z0: A.z, x1: B.x, z1: B.z }); (raw[l.deg] ||= []).push(l) }
-  const buildings = groupPieces(pieces).map(ps => assemble(ps, opens, tags, raw)).filter(b => b.walls.length >= (minLen ? 4 : 1) && b.len >= minLen);
+  // points along door swings: short chords and curves, to tell which end a door hangs from and which side it opens to
+  const cell = 1.2, sg = new Map(), sp = (x, z) => { const k = Math.floor(x / cell) + ',' + Math.floor(z / cell); (sg.get(k) || sg.set(k, []).get(k)).push([x, z]) };
+  for (const g of data.segs) { if (Math.hypot(g.x1 - g.x0, g.y1 - g.y0) * mpu > 0.4) continue; for (const [x, y] of [[g.x0, g.y0], [g.x1, g.y1]]) { const P = toM(x, y); sp(P.x, P.z) } }
+  const curves = data.arcs.filter(c => c.a && c.r * mpu > 0.35 && c.r * mpu < 2.2).map(c => [toM(...c.a), toM(...c.b)]);
+  const swings = { near(x, z, r) { const out = []; for (let i = Math.floor((x - r) / cell); i <= Math.floor((x + r) / cell); i++) for (let j = Math.floor((z - r) / cell); j <= Math.floor((z + r) / cell); j++) { const l = sg.get(i + ',' + j); if (l) out.push(...l) } return out }, curves };
+  const buildings = groupPieces(pieces).map(ps => assemble(ps, opens, tags, raw, swings)).filter(b => b.walls.length >= (minLen ? 4 : 1) && b.len >= minLen);
   // name each building: a big BLOCK label inside, else a PLAN title just below it, else the sheet title
   for (const b of buildings) {
     const inside = s.items.filter(i => /^BLOCK\s+[A-Z0-9]+$/i.test(i.s)).map(i => ({ i, ...toM(i.x, i.y) })).filter(p => p.x >= b.bbox.x0 && p.x <= b.bbox.x1 && p.z >= b.bbox.z0 && p.z <= b.bbox.z1).sort((a, c) => c.i.h - a.i.h)[0];
@@ -117,7 +122,17 @@ function groupPieces(ps) {
 }
 
 // join the pieces on each wall line into whole walls with their doors and windows
-function assemble(ps, opens, tags, raw = {}) {
+// hinge end ('a' start, 'b' end of the gap) and side (1 or -1 across the wall) of a door drawn in the gap a–b of a wall line
+function swingOf(sw, deg, v, a, b, ends = ['a', 'b']) {
+  let best = null; const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+  for (const e of ends) { const u0 = e === 'a' ? a : b, du = e === 'a' ? 1 : -1, H = pt(deg, u0, v), w = b - a, P = sw.near(H.x, H.z, w * 1.2);
+    for (const side of [1, -1]) { let n = 0; const seen = new Set();
+      for (const [x, z] of P) { const X = ((x - H.x) * c + (z - H.z) * s) * du, Y = (-(x - H.x) * s + (z - H.z) * c) * side, r = Math.hypot(X, Y); if (X < 0.1 * w || Y < 0.2 * w || r < 0.84 * w || r > 1.16 * w) continue; const k = Math.round(Math.atan2(Y, X) * 14); if (!seen.has(k)) { seen.add(k); n++ } }
+      for (const [A, B] of sw.curves) for (const [p, q] of [[A, B], [B, A]]) { const X1 = ((p.x - H.x) * c + (p.z - H.z) * s) * du, Y1 = (-(p.x - H.x) * s + (p.z - H.z) * c) * side, X2 = ((q.x - H.x) * c + (q.z - H.z) * s) * du, Y2 = (-(q.x - H.x) * s + (q.z - H.z) * c) * side; if (Math.abs(X1 - w) < 0.2 * w && Math.abs(Y1) < 0.2 * w && Math.abs(X2) < 0.2 * w && Math.abs(Y2 - w) < 0.25 * w) n += 12 }
+      if (n >= 5 && (!best || n > best.n)) best = { n, hs: e, sw: side } } }
+  return best ? { hs: best.hs, sw: best.sw } : {};
+}
+function assemble(ps, opens, tags, raw = {}, swings = null) {
   const lines = []; // cluster by direction and offset
   for (const p of [...ps].sort((a, b) => a.deg - b.deg || a.v - b.v)) { const L = lines.find(l => l.deg === p.deg && Math.abs(l.v - p.v) < 0.13); if (L) L.ps.push(p); else lines.push({ deg: p.deg, v: p.v, ps: [p] }) }
   const tagAt = (P, r = 1.6) => { let best = null, bd = r; for (const t of tags) { const d = Math.hypot(t.x - P.x, t.z - P.z); if (d < bd) { bd = d; best = t } } return best };
@@ -164,7 +179,7 @@ function assemble(ps, opens, tags, raw = {}) {
       // a short unmarked run of thin lines is an open door leaf or a fitting, not a window
       for (let i = ops.length - 1; i >= 0; i--) if (ops[i].src === 'glazing' && ops[i].b - ops[i].a < 1.1 && !markAt(pt(L.deg, (ops[i].a + ops[i].b) / 2, v), 'W')) ops.splice(i, 1);
       const A = pt(L.deg, c.a, v), B = pt(L.deg, c.b, v);
-      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src, tag: markAt(pt(L.deg, (o.a + o.b) / 2, v), o.kind === 'door' ? 'D' : 'W') })), deg: L.deg });
+      walls.push({ x1: A.x, y1: A.z, x2: B.x, y2: B.z, t: Math.max(0.1, Math.min(0.35, t)), openings: ops.map(o => ({ kind: o.kind, off: (o.a + o.b) / 2 - c.a, w: o.b - o.a, src: o.src, ...(o.kind === 'door' && swings ? { ...swingOf(swings, L.deg, v, o.a, o.b), ...(o.b - o.a > 1.55 ? { two: [0.82, 0.9, 0.98, 1.05].map(w => [swingOf(swings, L.deg, v, o.a, o.a + w), swingOf(swings, L.deg, v, o.b - w, o.b)]).sort((p, q) => (q[0].sw ? 1 : 0) + (q[1].sw ? 1 : 0) - (p[0].sw ? 1 : 0) - (p[1].sw ? 1 : 0))[0] } : {}) } : {}), tag: markAt(pt(L.deg, (o.a + o.b) / 2, v), o.kind === 'door' ? 'D' : 'W') })), deg: L.deg });
     }
   }
   // a short piece running right alongside a longer wall is part of that wall's drawing (a pier, a frame): drop it
@@ -292,7 +307,7 @@ function findAreas(site) {
 }
 
 // two doors side by side with only a column between them read as one wide gap: put back the two doors
-const splitPair = (o, sizes) => { const S = sizes?.[o.tag]; if (o.kind !== 'door' || !S || S.w > 1.3 || o.w < S.w * 1.75 || o.w > S.w * 2 + 1) return [o]; const d = (o.w - S.w) / 2; return [{ ...o, off: o.off - d, w: S.w }, { ...o, off: o.off + d, w: S.w }] };
+const splitPair = (o, sizes) => { const S = sizes?.[o.tag]; if (o.kind !== 'door' || !S || S.w > 1.3 || o.w < S.w * 1.75 || o.w > S.w * 2 + 1) return [o]; const d = (o.w - S.w) / 2; return [{ ...o, hs: null, sw: null, ...o.two?.[0], off: o.off - d, w: S.w }, { ...o, hs: null, sw: null, ...o.two?.[1], off: o.off + d, w: S.w }] };
 // convert the chosen buildings into studio walls and openings (plan metres, y down), laid out on the site
 export function toProject(chosen, opts = {}) {
   const out = { walls: [], openings: [], labels: [], under: [] }; let rowX = 0, rowZ = null;
@@ -307,9 +322,10 @@ export function toProject(chosen, opts = {}) {
       out.walls.push({ id, x1: r3(A.x), y1: r3(A.z), x2: r3(B.x), y2: r3(B.z), t: r3(w.t), ...(w.foot != null ? { foot: w.foot } : {}) });
       const L = Math.hypot(B.x - A.x, B.z - A.z);
       for (const o of w.openings.flatMap(o => splitPair(o, opts.fused?.sizes))) { const S = opts.fused?.sizes?.[o.tag], sw = S && S.w > 0.4 && Math.abs(S.w - o.w) < 0.4 ? S.w : o.w, width = Math.min(sw, L - 0.1), off = Math.max(width / 2 + 0.05, Math.min(L - width / 2 - 0.05, o.off)); if (width < 0.4) continue;
-        const mk = o.tag ? { mark: o.tag } : {}; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: S?.h || 1.2, sill: S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk, ...(S?.louv ? { louv: true } : {}) }) }
+        const mk = { ...(o.tag ? { mark: o.tag } : {}), ...(o.kind === 'door' && o.sw ? { hs: o.hs, sw: o.sw } : {}) }; out.openings.push(o.kind === 'door' ? { wall: id, kind: 'door', off: r3(off), w: r3(width), h: S?.h || 2.1, sill: 0, ...mk } : { wall: id, kind: 'window', off: r3(off), w: r3(width), h: S?.h || 1.2, sill: S ? S.sill ?? r3(Math.max(0, 2.134 - S.h)) : 0.9, ...mk, ...(S?.louv ? { louv: true } : {}) }) }
     }
-    const C = T((b.bbox.x0 + b.bbox.x1) / 2, (b.bbox.z0 + b.bbox.z1) / 2); out.labels.push({ s: b.name, x: r3(C.x), y: r3(C.z) });
+    const own = b.labels.find(l => l.s === b.name), C = own ? T(own.x, own.z) : T((b.bbox.x0 + b.bbox.x1) / 2, (b.bbox.z0 + b.bbox.z1) / 2); out.labels.push({ s: b.name, x: r3(C.x), y: r3(C.z), h: 0.6 });
+    for (const l of b.labels) { if (l.s === b.name || l.rot || !/^[A-Z][A-Z .&'\/-]{2,}[A-Z0-9.]?( ?\d{1,2})?$/.test(l.s) || /^(RAMP|BLOCK|UP|DOWN|FRZ|GFI|TYP|WHITE|BOARD|PIN|WALL|COUNTER|SKIRTING|FLOOR|TILE|TILED|COLOR|COLOUR)\b/.test(l.s) || /\b(TO|WITH|AS|BE|OR|BY|TILE|THE)\b/.test(l.s)) continue; if (l.x < b.bbox.x0 || l.x > b.bbox.x1 || l.z < b.bbox.z0 || l.z > b.bbox.z1) continue; const Q = T(l.x, l.z); out.labels.push({ s: l.s, x: r3(Q.x), y: r3(Q.z), h: r3(Math.max(0.22, Math.min(0.42, l.h))), room: true }) }
     // where the corner of this drawing's piece of sheet lands, so the drawing can lie faintly under the walls
     const o = b.origin || { x: 0, y: 0 }, P = T((b.sheetBox.x0 - o.x) * b.mpu, (b.sheetBox.y0 - o.y) * b.mpu), rot = b.place ? b.place.rot : 0;
     out.under.push({ sheet: s.n, box: b.sheetBox, mpu: b.mpu, x: r3(P.x), y: r3(P.z), rot, w: (b.sheetBox.x1 - b.sheetBox.x0) * b.mpu, h: (b.sheetBox.y1 - b.sheetBox.y0) * b.mpu });
@@ -320,6 +336,7 @@ export function toProject(chosen, opts = {}) {
     const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails;
     out.beams = whole ? fu.beams || [] : []; out.gbeams = (fu.gbeams || []).filter(g => chosen.some(({ b }) => inB(b, (g.p[0] + g.q[0]) / 2, (g.p[1] + g.q[1]) / 2)));
     // outside ramps run from the ground up to the corridor, or to room level at an entrance; the entrance handrail stops either side
+    out.cuts = whole ? fu.cuts || [] : [];
     out.ramps = []; out.erails = []; for (const r of whole ? fu.ramps || [] : []) { const f = r.d === 'V' && out.foyers.find(f => r.a > f.x0 - 0.5 && r.b < f.x1 + 0.5 && Math.abs(r.edge - f.z1) < 0.6), e = f ? f.z1 : r.edge, P2 = (u, v) => (r.d === 'H' ? [u, v] : [v, u]).map(r3);
       out.ramps.push({ pts: [P2(r.far, r.a), P2(r.far, r.b), P2(e, r.b), P2(e, r.a)], w: r3(r.b - r.a), entrance: !!f }); if (f && fu.rails) for (const [m, n] of [[f.x0, r.a], [r.b, f.x1]]) if (n - m > 0.3) out.erails.push([[r3(m), r3(f.z1 - 0.05)], [r3(n), r3(f.z1 - 0.05)]]) } }
   // the open areas, and the walkway between each and the walls around it

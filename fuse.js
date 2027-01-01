@@ -110,6 +110,14 @@ function beamTypes(s) { const out = {}; for (const m of s.items) { const t = /^(
     for (const q of s.items) { if (!/^\d{3}$/.test(q.s)) continue; const qx = q.x + (q.rot ? 0 : q.w / 2), dy = m.y - (q.rot ? q.y - q.w / 2 : q.y), dx = Math.abs(qx - mx); if (dy < 0 || dx > 110) continue; if (!q.rot && dy + dx < bw) { bw = dy + dx; w = +q.s / 1000 } if (q.rot && dy + dx < bd) { bd = dy + dx; d = +q.s / 1000 } }
     if (d && (w || /FLAT/.test(k)) && !out[k]) out[k] = { w, d } } return out }
 
+// section marks on a plan: a numbered bubble over a sheet number ("3 / S05"), an arrow for the way it looks, and its line
+function cutMarks(s, data) { const out = [];
+  for (const k of s.items) { if (!/^[AS]-?\d{2,3}$/.test(k.s) || k.rot || k.x > s.vp.width * 0.9) continue; const cx = k.x + k.w / 2, n = s.items.find(q => /^(\d{1,2}|[A-Z])$/.test(q.s) && Math.abs(q.x + q.w / 2 - cx) < 12 && q.y < k.y && k.y - q.y < 32); if (!n) continue; const cy = (n.y + k.y - k.h) / 2;
+    const fs = (data.fills || []).filter(f => { const [r, g, b] = rgb(f.c), w = f.x1 - f.x0; return r + g + b < 120 && w > 6 && w < 40 && Math.abs((f.x0 + f.x1) / 2 - cx) < 32 && Math.abs((f.y0 + f.y1) / 2 - cy) < 32 }); if (fs.length < 2) continue;
+    const mx = (Math.min(...fs.map(f => f.x0)) + Math.max(...fs.map(f => f.x1))) / 2 - cx, my = (Math.min(...fs.map(f => f.y0)) + Math.max(...fs.map(f => f.y1))) / 2 - cy, vert = Math.abs(mx) > Math.abs(my), look = vert ? [Math.sign(mx), 0] : [0, Math.sign(my)];
+    let a = vert ? cy : cx, b = a; for (const g of data.all || data.segs) { const on = vert ? Math.abs(g.x0 - cx) < 3 && Math.abs(g.x1 - cx) < 3 : Math.abs(g.y0 - cy) < 3 && Math.abs(g.y1 - cy) < 3; if (!on || isNote(g.c)) continue; const p = vert ? [g.y0, g.y1] : [g.x0, g.x1]; if (Math.abs(p[1] - p[0]) < 20) continue; a = Math.min(a, ...p); b = Math.max(b, ...p) }
+    if (b - a < 40) continue; out.push({ num: n.s, ref: k.s, vert, at: vert ? cx : cy, mark: vert ? cy : cx, a, b, look }) } return out }
+
 export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
   const site = R.plans.find(s => s.site), rep = [], X = { columns: [], sizes: {}, found: {}, report: rep, foyers: [], extra: [] }; R.fused = X;
   const say = (t, sheets) => rep.push({ t, sheets });
@@ -136,6 +144,9 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
     b.bbox = { x0: b.bbox.x0 * k, z0: b.bbox.z0 * k, x1: b.bbox.x1 * k, z1: b.bbox.z1 * k }; b.len *= k; b.mpu *= k; b.place.dx += f.dx; b.place.dz += f.dz; b.place.share = f.share; b.place.k = k;
   }
   if (blocks.some(q => q.b.place.share)) say('Each block lined up wall-for-wall with the overall plan', [site.n]);
+  const gap = (b, m) => { const s = b.sheetBox, [x, y] = m.vert ? [m.at, m.mark] : [m.mark, m.at]; return Math.hypot(Math.max(0, s.x0 - x, x - s.x1), Math.max(0, s.y0 - y, y - s.y1)) };
+  const cuts = [], addCut = (m, FX, FZ, from) => { const v = m.vert ? FX(m.at) : FZ(m.at), f = m.vert ? FZ : FX, c = { ...m, v, a: Math.min(f(m.a), f(m.b)), b: Math.max(f(m.a), f(m.b)), mark: f(m.mark), from }; if (!cuts.some(o => o.num === c.num && o.ref === c.ref)) cuts.push(c) };
+  for (const s of R.plans) if (s._data && s !== site) for (const m of cutMarks(s, s._data)) { const bs = (s.buildings || []).filter(b => b.place && !b.place.rot).sort((p, q) => gap(p, m) - gap(q, m)); if (bs[0]) addCut(m, x => (x - bs[0].origin.x) * bs[0].mpu + bs[0].place.dx, y => (y - bs[0].origin.y) * bs[0].mpu + bs[0].place.dz, s.n) }
   // ---- foundation plans: footings, columns, and a second look at the walls
   const fs = R.sheets.filter(s => s.role === 'foundation'), fwid = [], pwid = []; let fN = 0;
   for (const s of fs) { progress('Tracing foundations on sheet ' + s.n, 0.94); let a; try { a = await analyse(await pdf.getPage(s.n), s, OPS) } catch (e) { continue } if (!a.mpu) continue;
@@ -156,7 +167,9 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
         let hit = 0; const cx = FX(i.x + i.w / 2), cz = FZ(i.y - i.h / 2), snap = (ls, v, al) => { let b = v, bd = 0.4; for (const p of ls) { if (al < p.a - 0.4 || al > p.b + 0.4 || Math.abs(p.v - v) > 0.6) continue; for (const r of ls) { if (al < r.a - 0.4 || al > r.b + 0.4) continue; if (Math.abs(r.v - p.v - size) < 0.03) { const m = (r.v + p.v) / 2; if (Math.abs(m - v) < bd) { bd = Math.abs(m - v); b = m } } } } if (bd < 0.4) hit++; return b };
         const c = { x: snap(hL.V, cx, cz), z: snap(hL.H, cz, cx), s: size, sheet: s.n, name: q.b.name }; c.hit = hit; const od = X.columns.findIndex(o => Math.hypot(o.x - c.x, o.z - c.z) < 0.6); if (od >= 0) { if (X.columns[od].hit >= hit) continue; X.columns[od] = c } else X.columns.push(c);
         for (let d = 0.45; d <= 1.25; d += 0.01) { const near = (ls, v, al) => ls.find(p => Math.abs(p.v - v) < 0.03 && p.b - p.a > 0.3 && p.a < al + 1.3 && p.b > al - 1.3), l = near(L.V, c.x - d, c.z), r = near(L.V, c.x + d, c.z), t = near(L.H, c.z - d, c.x), u = near(L.H, c.z + d, c.x); if (l && r && t && u) { pwid.push((r.v - l.v + u.v - t.v) / 2); break } } }
-    } delete a._data }
+    }
+    const fb0 = a.buildings.filter(b => b.to); for (const m of cutMarks(s, a._data)) { const fb = fb0.sort((p, q) => gap(p, m) - gap(q, m))[0]; if (!fb) continue; const { k, dx, dz } = fb.to, mp = fb.mpu * k, X1 = x => (x - fb.origin.x) * mp + dx, Z1 = y => (y - fb.origin.y) * mp + dz; addCut(m, X1, Z1, s.n) }
+    delete a._data }
   // a column row with nearly every partner across the block: fill in the unlabelled ones
   let filled = 0; for (const { b } of blocks) { const C = X.columns.filter(c => c.name === b.name); if (C.length < 8) continue;
     for (const [u, v] of [['x', 'z'], ['z', 'x']]) { const lines = []; for (const c of C) { const l = lines.find(l => Math.abs(l.v - c[u]) < 0.35); if (l) l.c.push(c); else lines.push({ v: c[u], c: [c] }) } const big = lines.filter(l => l.c.length >= 5).sort((p, q) => q.c.length - p.c.length).slice(0, 2); if (big.length < 2) continue;
@@ -217,5 +230,15 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
       for (const f of far) { const near = v => sd.find(l => Math.abs(l.v - v) < 0.12 && Math.abs((dir < 0 ? l.a : l.b) - f.v) < 0.15), n = (near(f.a) ? 1 : 0) + (near(f.b) ? 1 : 0); if (!n) continue; const run = (f.v - edge) * dir, sc = n * 3 - Math.abs((f.a + f.b) / 2 - ac) - run * 0.1; if (!best || sc > best.sc) best = { sc, d, edge, far: f.v, a: f.a, b: f.b } } }
     if (!best || X.ramps.some(r => Math.abs(r.far - best.far) < 0.3 && Math.abs(r.a - best.a) < 0.3)) continue; X.ramps.push(best) }
   if (X.ramps.length) say(X.ramps.length + ' ramp' + (X.ramps.length > 1 ? 's' : '') + ' outside the building, up to the corridors and entrance', [site.n]);
+  // ---- section cuts: give each mark the title it has on the section sheet; sections with no mark are placed from the rooms they name
+  const all = blocks.map(({ b }) => [T(b)(b.bbox.x0, b.bbox.z0), T(b)(b.bbox.x1, b.bbox.z1)]).flat(), bx = { x0: Math.min(...all.map(p => p.x)), x1: Math.max(...all.map(p => p.x)), z0: Math.min(...all.map(p => p.z)), z1: Math.max(...all.map(p => p.z)) };
+  const rooms = blocks.flatMap(({ b }) => b.labels.filter(l => !l.rot).map(l => ({ s: l.s, b, ...T(b)(l.x, l.z) }))); X.cuts = [];
+  for (const s of R.sheets.filter(s => s.role === 'section')) { const heads = s.items.filter(i => /^SECTION\s+\w{1,2}$/i.test(i.s)); for (const h of heads) { const num = s.items.find(q => /^(\d{1,2}|[A-Z])$/.test(q.s) && q.x < h.x && h.x - q.x < 70 && Math.abs(q.y - h.y) < 24)?.s, m = cuts.find(c => c.num === num && c.ref === s.no), name = h.s.charAt(0).toUpperCase() + h.s.slice(1).toLowerCase();
+      if (m) { let { a, b } = m; if (b - a < 8) { const down = (a + b) / 2 > m.mark; if (down) { a = m.mark; b = (m.vert ? bx.z1 : bx.x1) + 1 } else { b = m.mark; a = (m.vert ? bx.z0 : bx.x0) - 1 } } X.cuts.push({ name, vert: m.vert, v: m.v, a, b, look: m.look, sheet: s.n, from: m.from }); continue }
+      // rooms named in the drawing above this title, left to right
+      const up = heads.filter(o => o !== h && Math.abs(o.x - h.x) < 400 && o.y < h.y).sort((p, q) => q.y - p.y)[0], right = heads.filter(o => o !== h && Math.abs(o.y - h.y) < 40 && o.x > h.x + 300).sort((p, q) => p.x - q.x)[0], near = s.items.filter(i => i.y < h.y && i.y > (up ? up.y : h.y - 420) && i.x > h.x - 80 && (!right || i.x < right.x - 40)).map(i => ({ i, r: rooms.filter(r => r.s === i.s.toUpperCase() || (i.s.length > 5 && r.s.startsWith(i.s.toUpperCase() + ' '))) })).filter(q => q.r.length && !X.cuts.some(c => c.name === name));
+      const one = near.filter(q => q.r.length === 1).map(q => ({ sx: q.i.x, ...q.r[0] })); if (one.length < 2 || !one.some(q => Math.hypot(q.x - one[0].x, q.z - one[0].z) > 3)) continue; const bs = one.filter(q => q.b === one[0].b), xs = bs.map(q => q.x), zs = bs.map(q => q.z); if (bs.length < 2) continue; const vert = Math.max(...zs) - Math.min(...zs) > Math.max(...xs) - Math.min(...xs), v = (vert ? xs : zs).sort((p, q) => p - q)[bs.length >> 1]; bs.sort((p, q) => p.sx - q.sx); const fwd = (vert ? bs[bs.length - 1].z - bs[0].z : bs[bs.length - 1].x - bs[0].x) > 0, bb = [T(bs[0].b)(bs[0].b.bbox.x0, bs[0].b.bbox.z0), T(bs[0].b)(bs[0].b.bbox.x1, bs[0].b.bbox.z1)], r = vert ? bb.map(p => p.z) : bb.map(p => p.x);
+      X.cuts.push({ name, vert, v, a: Math.min(...r) - 1.5, b: Math.max(...r) + 1.5, look: vert ? [fwd ? 1 : -1, 0] : [0, fwd ? -1 : 1], sheet: s.n, guess: true }) } }
+  X.cuts.sort((p, q) => p.name.localeCompare(q.name, undefined, { numeric: true })); if (X.cuts.length) say('Cut lines for ' + X.cuts.map(c => c.name.replace(/^Section /, '')).join(', ').replace(/^/, X.cuts.length > 1 ? 'sections ' : 'section '), [...new Set(X.cuts.flatMap(c => [c.from, c.sheet]).filter(Boolean))].sort((p, q) => p - q));
   if (X.rails) say('Handrail round the open area' + (X.foyers.length ? ' and across the entrance' : '') + ', left open at the ramps', rails);
 }

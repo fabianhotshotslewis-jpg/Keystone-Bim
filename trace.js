@@ -40,7 +40,7 @@ export async function extract(page, OPS) {
     }
     else if (S[fn]) { const w = lw * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) * Math.abs(VT[0] || VT[1]);
       for (const s of path) segs.push({ x0: s[0][0], y0: s[0][1], x1: s[1][0], y1: s[1][1], w: Math.round(w * 100) / 100, c: col });
-      for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) });
+      for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]), a: c[0], b: c[1] });
       path = []; curves = [] }
     else if (F[fn]) { if (fn !== OPS.endPath && path.length >= 3 && path.length <= 400) { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const g of path) for (const q of g) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]) } fills.push({ x0, y0, x1, y1, c: fcol, n: path.length }) } path = []; curves = [] }
   }

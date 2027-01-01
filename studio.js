@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './lib/OrbitControls.js';
 import { readSet, toProject } from './pdfimport.js';
+import { makeView, elevation, SIDES } from './section.js';
 import { foundations, foundSet, hasFooting, WALL_TYPES, uid, newProject, sampleProject, level, wallLen, wallH, openingsOf, extendedWalls, slabFor, quantities } from './model.js';
 import { writeIFC } from './ifcwrite.js';
 import { toDXF, parseDXF, layerName } from './dxf.js';
@@ -24,7 +25,7 @@ const LWS = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0];
 const HATCHES = { dots: 'Concrete', ansi31: 'Diagonal (ANSI31)', cross: 'Cross-hatch', brick: 'Blockwork', steel: 'Steel', wood: 'Timber', earth: 'Earth', sand: 'Sand / screed', gravel: 'Gravel / hardcore', insul: 'Insulation', solid: 'Solid fill' };
 const FILLABLE = d => (d.k === 'pline' && d.closed) || d.k === 'circle' || d.k === 'ellipse' || (d.k === 'spline' && d.closed);
 const KIND = { line: 'Line', pline: 'Polyline', circle: 'Circle', arc: 'Arc', text: 'Text', dim: 'Dimension', hatch: 'Hatch', ellipse: 'Ellipse', spline: 'Spline', insert: 'Block' };
-function norm(p) { p.draft ||= []; p.pave ||= []; p.layers ||= LAYERS0(); if (!p.layers.some(l => l.id === p.curLayer)) p.curLayer = p.layers[0].id; p.settings ||= { roofSlab: true, slabT: 0.15 }; p.defaults ||= {}; return p }
+function norm(p) { p.draft ||= []; p.pave ||= []; p.sections ||= []; p.layers ||= LAYERS0(); if (!p.layers.some(l => l.id === p.curLayer)) p.curLayer = p.layers[0].id; p.settings ||= { roofSlab: true, slabT: 0.15 }; p.defaults ||= {}; return p }
 const dflt = (k, v) => P.defaults?.[k] ?? v;
 
 /* ---------------- state ---------------- */
@@ -32,6 +33,7 @@ let P = norm((() => { try { const s = JSON.parse(store.get('ks2:current') || 'nu
 let PLOT = null;
 let cur = P.levels[0].id, tool = 'select', st = {}, S = [], hover = null, lastTool = null, lastPtr = 'mouse', clip = null;
 const F = { snap: true, ortho: true, osnap: true, polar: true, dims: true, found: false };
+F.beams = false; F.under = false; F.view = null;
 const dlv = () => F.found ? 'FND' : cur;
 let undoS = [], redoS = [];
 let cursor = { x: 0, y: 0 }, snapPt = null;
@@ -46,7 +48,7 @@ function fixSel() { if (!level(P, cur)) cur = P.levels[0].id; S = S.filter(find)
 function find(s) { if (!s) return null; const a = s.k === 'wall' ? P.walls : s.k === 'open' ? P.openings : s.k === 'col' ? P.columns : s.k === 'pave' ? P.pave : P.draft; return a.find(x => x.id === s.id) }
 
 let saveT = 0;
-function changed() { store.set('ks2:current', JSON.stringify(P)); clearTimeout(saveT); saveT = setTimeout(cloudSave, 1500); $('#pname').value = P.name; renderSide(); renderProps(); drawPlan(); rebuild3D() }
+function changed() { F._v = null; store.set('ks2:current', JSON.stringify(P)); clearTimeout(saveT); saveT = setTimeout(cloudSave, 1500); $('#pname').value = P.name; renderSide(); renderProps(); drawPlan(); rebuild3D() }
 
 /* ---------------- drafting items ---------------- */
 const lyr = d => P.layers.find(l => l.id === d.layer) || P.layers[0];
@@ -290,12 +292,14 @@ const S2W = (sx, sy) => ({ x: (sx - cam.ox) / cam.s, y: (sy - cam.oy) / cam.s })
 function sizePlan() { const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); cv.width = r.width * d; cv.height = r.height * d; cx.setTransform(d, 0, 0, d, 0, 0); drawPlan() }
 new ResizeObserver(sizePlan).observe($('#pPlan'));
 function extents() {
+  if (F.view) { const d = viewData(); return d && (F.view.t === 'roof' ? d.bb : [d.u0 - 3.2, -d.z1 - 1.2, d.u1 + 6.4, -d.z0 + 2]) }
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; const add = b => { if (!b) return; x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]) };
   for (const w of P.walls) if (w.lv === cur) add([Math.min(w.x1, w.x2) - w.t, Math.min(w.y1, w.y2) - w.t, Math.max(w.x1, w.x2) + w.t, Math.max(w.y1, w.y2) + w.t]); for (const c of P.columns) if (c.lv === cur) add(bboxOf({ k: 'col', id: c.id })); for (const d of P.draft) if (visible(d)) add(bboxOf({ k: 'd', id: d.id }));
   return isFinite(x0) ? [x0, y0, x1, y1] : null;
 }
 function fitPlan() {
   const r = cv.getBoundingClientRect(); if (!r.width) return;
+  const d = F.view && F.view.t !== 'roof' && viewData(); if (d) { cam.s = Math.max(0.02, Math.min(90, (r.width - 225) / (d.u1 - d.u0 + 5.5), (r.height - 130) / (d.z1 - d.z0 + 3))); cam.ox = 30 + (3.2 - d.u0) * cam.s; cam.oy = r.height / 2 + 18 + (d.z1 + d.z0) / 2 * cam.s; return drawPlan() }
   const ex = extents(), [x0, y0, x1, y1] = ex || [0, 0, 0, 0];
   if (!ex) { cam.s = 40; cam.ox = r.width / 2; cam.oy = r.height / 2; return drawPlan() }
   cam.s = Math.max(0.02, Math.min(200, Math.min((r.width - 80) / Math.max(x1 - x0, 1), (r.height - 110) / Math.max(y1 - y0, 1))));
@@ -305,6 +309,7 @@ function wallPoly(e) { const h = e.w.t / 2, nx = -e.uy * h, ny = e.ux * h; retur
 function path(pts, open) { cx.beginPath(); pts.forEach((p, i) => { const [x, y] = W2S(p[0], p[1]); i ? cx.lineTo(x, y) : cx.moveTo(x, y) }); if (!open) cx.closePath() }
 
 function drawPlan() {
+  if (F.view) return drawView();
   const r = PLOT ? { width: PLOT.w, height: PLOT.h } : cv.getBoundingClientRect(), w = r.width, h = r.height; if (!w) return;
   cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fillRect(0, 0, w, h);
   if (!PLOT) {
@@ -320,17 +325,18 @@ function drawPlan() {
   const hv = (k, id) => !PLOT && hover && hover.k === k && hover.id === id;
   if (F.found) drawFootings();
   for (const d of P.draft) if (visible(d) && d.k === 'hatch') drawItem(d, isSel('d', d.id) ? '#fbbf24' : hv('d', d.id) ? '#cbd5e1' : null);
-  for (const e of extendedWalls(P, cur)) {
-    const isS = isSel('wall', e.w.id), isH = hv('wall', e.w.id);
-    path(wallPoly(e)); cx.fillStyle = PLOT ? '#9a9a9a' : isS ? '#b7791f' : isH ? '#64748b' : e.w.type === 'b100' ? '#8b96a8' : '#a3aec0'; cx.fill();
-    cx.strokeStyle = PLOT ? '#000000' : isS ? '#fbbf24' : '#e2e8f0'; cx.lineWidth = PLOT ? 0.5 * U() : isS ? 2 : 1; cx.stroke();
-    if (!F.found) for (const o of openingsOf(P, e.w.id)) drawOpening(e, o);
-    if (F.dims && !PLOT && !F.found && e.L * cam.s > 50) { const mx = (e.w.x1 + e.w.x2) / 2, my = (e.w.y1 + e.w.y2) / 2, [sx, sy] = W2S(mx - e.uy * (e.w.t / 2 + 0.35), my + e.ux * (e.w.t / 2 + 0.35));
-      cx.save(); cx.translate(sx, sy); let a = Math.atan2(e.uy, e.ux); if (a > Math.PI / 2 || a < -Math.PI / 2) a += Math.PI; cx.rotate(a);
-      cx.fillStyle = isS ? '#fbbf24' : '#9fb3cf'; cx.font = '11px "JetBrains Mono",monospace'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText(nf(e.L, 2) + ' m', 0, 0); cx.restore() }
-  }
-  for (const c of P.columns.filter(c => c.lv === cur)) { const [sx, sy] = W2S(c.x - c.s / 2, c.y - c.s / 2), isS = isSel('col', c.id);
+  // walls read as one continuous outline: every edge first, then the fill over the joints
+  const EW = extendedWalls(P, cur), edge = PLOT ? '#000000' : '#e2e8f0', lwW = PLOT ? 0.5 * U() : Math.max(1, Math.min(2, cam.s * 0.03)), cols = P.columns.filter(c => c.lv === cur); cx.lineJoin = 'miter';
+  for (const e of EW) { path(wallPoly(e)); cx.strokeStyle = edge; cx.lineWidth = lwW * 2; cx.stroke() }
+  for (const e of EW) { path(wallPoly(e)); cx.fillStyle = PLOT ? '#9a9a9a' : e.w.type === 'b100' ? '#8b96a8' : '#a3aec0'; cx.fill() }
+  for (const e of EW) { const isS = isSel('wall', e.w.id), isH = hv('wall', e.w.id); if (!isS && !isH) continue; path(wallPoly(e)); cx.fillStyle = isS ? '#b7791f' : '#64748b'; cx.fill(); if (isS) { cx.strokeStyle = '#fbbf24'; cx.lineWidth = 2; cx.stroke() } }
+  if (!F.found) for (const e of EW) for (const o of openingsOf(P, e.w.id)) drawOpening(e, o);
+  for (const c of cols) { const [sx, sy] = W2S(c.x - c.s / 2, c.y - c.s / 2), isS = isSel('col', c.id);
     cx.fillStyle = PLOT ? '#000000' : isS ? '#fbbf24' : '#a78bfa'; cx.fillRect(sx, sy, c.s * cam.s, c.s * cam.s); cx.strokeStyle = PLOT ? '#000000' : '#ede9fe'; cx.lineWidth = U(); cx.strokeRect(sx, sy, c.s * cam.s, c.s * cam.s) }
+  if (!PLOT && !F.found) for (const e of EW) { const isS = isSel('wall', e.w.id); if (!(F.dims || isS) || e.L * cam.s <= 50) continue; const mx = (e.w.x1 + e.w.x2) / 2, my = (e.w.y1 + e.w.y2) / 2, [sx, sy] = W2S(mx - e.uy * (e.w.t / 2 + 0.35), my + e.ux * (e.w.t / 2 + 0.35));
+    cx.save(); cx.translate(sx, sy); let a = Math.atan2(e.uy, e.ux); if (a > Math.PI / 2 || a < -Math.PI / 2) a += Math.PI; cx.rotate(a); cx.font = '11px "JetBrains Mono",monospace'; const t = nf(e.L, 2) + ' m', tw2 = cx.measureText(t).width; cx.fillStyle = '#0b111c'; cx.fillRect(-tw2 / 2 - 3, -7, tw2 + 6, 14);
+    cx.fillStyle = isS ? '#fbbf24' : '#9fb3cf'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText(t, 0, 0); cx.restore() }
+  if (!F.found) drawCutMarks();
   for (const d of P.draft) if (visible(d) && d.k !== 'hatch') drawItem(d, isSel('d', d.id) ? '#fbbf24' : hv('d', d.id) ? '#ffffff' : null);
   if (F.found && F._labels) F._labels();
   if (PLOT) return;
@@ -349,16 +355,17 @@ function drawFootings() {
   for (const p of FD.pads) { const h = p.pw / 2, pts = [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]]; if (!PLOT) { cx.fillStyle = '#1e293b'; path(pts); cx.fill() } drawFill(pts, 'dots', 0.6, conc); cx.setLineDash(dash); cx.strokeStyle = isSel('col', p.c.id) ? '#fbbf24' : PLOT ? '#000' : '#cbd5e1'; cx.lineWidth = PLOT ? 0.35 * U() : 1.2; path(pts); cx.stroke(); cx.setLineDash([]) }
   F._labels = () => { for (const t of FD.strips) if (D(t.bx - t.ax, t.by - t.ay) * cam.s > 70) { const o = t.fw / 2 + 0.25; lab((t.ax + t.bx) / 2 - t.uy * o, (t.ay + t.by) / 2 + t.ux * o, t.mark, Math.atan2(t.uy, t.ux)) } for (const p of FD.pads) lab(p.c.x + p.pw / 2 + 0.3, p.c.y - p.pw / 2 - 0.2, p.mark) };
 }
+const swingG = (e, o) => { const s = o.sw === -1 ? -1 : 1, end = o.hs === 'b', w = e.w, h = w.t / 2, at = o.off + (end ? o.w / 2 : -o.w / 2), hx = w.x1 + e.ux * at - e.uy * h * s, hy = w.y1 + e.uy * at + e.ux * h * s; return { hx, hy, lx: -e.uy * s, ly: e.ux * s, cx: end ? -e.ux : e.ux, cy: end ? -e.uy : e.uy, s, end } };
 function drawOpening(e, o, ghost) {
-  const w = e.w, ux = e.ux, uy = e.uy, a = o.off - o.w / 2, b = o.off + o.w / 2, h = w.t / 2 + 0.01, nx = -uy, ny = ux;
-  const P0 = [w.x1 + ux * a, w.y1 + uy * a], P1 = [w.x1 + ux * b, w.y1 + uy * b];
-  path([[P0[0] + nx * h, P0[1] + ny * h], [P1[0] + nx * h, P1[1] + ny * h], [P1[0] - nx * h, P1[1] - ny * h], [P0[0] - nx * h, P0[1] - ny * h]]);
-  const isS = isSel('open', o.id); cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fill();
-  cx.strokeStyle = PLOT ? '#000000' : ghost || isS ? '#fbbf24' : o.kind === 'door' ? '#fb923c' : '#38bdf8'; cx.lineWidth = PLOT ? 0.25 * U() : isS ? 2.2 : 1.5;
-  if (o.kind === 'window') { for (const k of [-0.35, 0.35]) { cx.beginPath(); const [x0, y0] = W2S(P0[0] + nx * h * k, P0[1] + ny * h * k), [x1, y1] = W2S(P1[0] + nx * h * k, P1[1] + ny * h * k); cx.moveTo(x0, y0); cx.lineTo(x1, y1); cx.stroke() } cx.stroke() }
-  else { const [hx, hy] = W2S(P0[0] + nx * h, P0[1] + ny * h), r = o.w * cam.s, a0 = Math.atan2(uy, ux);
-    cx.beginPath(); cx.moveTo(hx, hy); cx.lineTo(hx + Math.cos(a0 + Math.PI / 2) * r, hy + Math.sin(a0 + Math.PI / 2) * r); cx.stroke();
-    cx.setLineDash([4 * U() / (PLOT ? 3 : 1), 3 * U() / (PLOT ? 3 : 1)]); cx.beginPath(); cx.arc(hx, hy, r, a0, a0 + Math.PI / 2); cx.stroke(); cx.setLineDash([]) }
+  const w = e.w, ux = e.ux, uy = e.uy, a = o.off - o.w / 2, b = o.off + o.w / 2, h = w.t / 2, nx = -uy, ny = ux, Q = (s, k) => W2S(w.x1 + ux * s + nx * h * k, w.y1 + uy * s + ny * h * k), L = (p, q) => { cx.beginPath(); cx.moveTo(...p); cx.lineTo(...q); cx.stroke() };
+  const isS = isSel('open', o.id), g = 0.02 / h + 1, px = PLOT ? 0.25 * U() : 1, main = PLOT ? '#000000' : ghost || isS ? '#fbbf24' : o.kind === 'door' ? '#fb923c' : '#38bdf8';
+  cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.beginPath(); [[a, g], [b, g], [b, -g], [a, -g]].forEach((q, i) => i ? cx.lineTo(...Q(...q)) : cx.moveTo(...Q(...q))); cx.closePath(); const back = cx.lineWidth; cx.fill(); cx.lineWidth = (PLOT ? 0.5 * U() : Math.max(1, Math.min(2, cam.s * 0.03))) * 1; cx.strokeStyle = cx.fillStyle; cx.stroke();
+  cx.strokeStyle = PLOT ? '#000000' : '#e2e8f0'; cx.lineWidth = PLOT ? 0.5 * U() : 1.2; L(Q(a, 1), Q(a, -1)); L(Q(b, 1), Q(b, -1));
+  cx.strokeStyle = main; cx.lineWidth = isS ? 2 : px * 1.1;
+  if (o.kind === 'window') { L(Q(a, 1), Q(b, 1)); L(Q(a, -1), Q(b, -1)); if (w.t * cam.s > 5) { L(Q(a, 0), Q(b, 0)); if (cam.s > 30) { const n = Math.max(2, Math.round(o.w / 0.61)); for (let i = 1; i < n; i++) L(Q(a + o.w * i / n, 0.3), Q(a + o.w * i / n, -0.3)) } } }
+  else { const n = o.w > 1.5 ? 2 : 1; for (let i = 0; i < n; i++) { const G = swingG(e, n === 2 ? { ...o, w: o.w / 2, off: o.off + (i ? 1 : -1) * o.w / 4, hs: i ? 'b' : 'a' } : o), r = n === 2 ? o.w / 2 : o.w, [hx, hy] = W2S(G.hx, G.hy), t = Math.min(0.045, r * 0.1);
+      cx.beginPath(); [[0, 0], [0, r], [t, r], [t, 0]].forEach(([c, l], k) => { const q = W2S(G.hx + G.cx * c + G.lx * l, G.hy + G.cy * c + G.ly * l); k ? cx.lineTo(...q) : cx.moveTo(...q) }); cx.closePath(); if (!PLOT) { cx.fillStyle = main; cx.fill() } cx.stroke();
+      const a0 = Math.atan2(G.cy, G.cx), a1 = Math.atan2(G.ly, G.lx); cx.globalAlpha = PLOT ? 1 : 0.75; cx.lineWidth = isS ? 1.5 : px * 0.8; cx.beginPath(); cx.arc(hx, hy, r * cam.s, a0, a1, G.cx * G.ly - G.cy * G.lx < 0); cx.stroke(); cx.globalAlpha = 1; cx.lineWidth = isS ? 2 : px * 1.1 } }
 }
 function drawItem(d, over) {
   const col = over || pcol(colOf(d)); cx.strokeStyle = col; cx.fillStyle = col; cx.lineWidth = PLOT ? Math.max(0.5, (d.lw || 0.25) * PLOT.pxmm) : Math.max(1, (d.lw || 0.25) / 0.25) * (over === '#fbbf24' ? 1.5 : 1);
@@ -478,6 +485,7 @@ function nearestWall(p, maxD) { let best = null, bd = maxD;
     if (t < 0 || t > L) continue; const d = Math.abs(-(p.x - w.x1) * uy + (p.y - w.y1) * ux); if (d < bd) { bd = d; best = { w, t, L } } }
   return best }
 function pick(p, only) {
+  if (F.view) return null;
   const tol = (lastPtr === 'touch' ? 14 : 7) / cam.s, ok = k => !only || only.includes(k);
   if (ok('open')) for (const o of P.openings) { const w = P.walls.find(x => x.id === o.wall); if (!w || w.lv !== cur) continue; const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, t = (p.x - w.x1) * ux + (p.y - w.y1) * uy, d = Math.abs(-(p.x - w.x1) * uy + (p.y - w.y1) * ux);
     if (Math.abs(t - o.off) <= o.w / 2 && d <= w.t / 2 + tol) return { k: 'open', id: o.id } }
@@ -588,6 +596,10 @@ const areaTool = (name, mk) => ({ name, anchor: () => st.a, rel: true, prompt: (
   click(p) { if (!st.a) st.a = p; else { if (Math.abs(p.x - st.a.x) > 0.05 && Math.abs(p.y - st.a.y) > 0.05) mk(rectPts(st.a, p)); st = {} } }, preview: T.prect.preview });
 T.paving = areaTool('Paving', pts => { const d = part('paving', { t: 0.15 }); addPave({ kind: 'paving', name: d.name || 'Paving', pts, top: d.top ?? r3(foundSet(P).gl), t: d.t }, 'Paving added.') });
 T.roof = areaTool('Roof slab', pts => { const d = part('roof', { t: 0.15, up: 0 }); addPave({ kind: 'roof', name: d.name || 'Roof slab', pts, base: level(P, cur).height, t: d.t, up: d.up || 0 }, 'Roof slab added.') });
+T.section = { name: 'Section', anchor: () => st.a && !st.b ? st.a : null, prompt: () => !st.a ? 'Click where the cut starts.' : !st.b ? 'Click where the cut ends.' : 'Click on the side you want to look towards.',
+  click(p) { if (!st.a) st.a = p; else if (!st.b) { if (dist(st.a, p) > 0.3) st.b = p } else { const L = dist(st.a, st.b), nx = -(st.b.y - st.a.y) / L, ny = (st.b.x - st.a.x) / L, s = (p.x - st.a.x) * nx + (p.y - st.a.y) * ny >= 0 ? 1 : -1, look = [nx * s, ny * s].map(v => +v.toFixed(5) + 0), u = [-look[1], look[0]], fwd = (st.b.x - st.a.x) * u[0] + (st.b.y - st.a.y) * u[1] > 0, A = [r3(st.a.x), r3(st.a.y)], B = [r3(st.b.x), r3(st.b.y)];
+      const used = P.sections.map(q => q.name), name = 'Section ' + ([...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find(c => !used.includes('Section ' + c)) || P.sections.length + 1), id = uid('S'); edit(name + ' added.', () => P.sections.push({ id, name, a: fwd ? A : B, b: fwd ? B : A, look, far: 12 })); st = {}; setView({ t: 'sec', id }) } },
+  preview(p) { if (st.a) { const e = st.b || p; rubber(st.a, e); if (st.b) { const m = { x: (st.a.x + st.b.x) / 2, y: (st.a.y + st.b.y) / 2 }; rubber(m, p) } else lbl(...W2S(p.x, p.y), nf(dist(st.a, p)) + ' m') } } };
 const dimTool = (name, mode) => ({ name, anchor: () => st.pts?.at(-1), prompt: () => ['Click the first point to measure from.', 'Click the second point.', 'Click where the dimension line goes.'][st.pts?.length || 0],
   click(p) { (st.pts ||= []).push(p); if (st.pts.length === 3) { const [a, b, o] = st.pts; if (dist(a, b) > 1e-3) addItem({ k: 'dim', mode, x1: r3(a.x), y1: r3(a.y), x2: r3(b.x), y2: r3(b.y), ox: r3(o.x), oy: r3(o.y), h: dflt('dimH', 0.2) }, 'Dimension added.'); st = {} } },
   preview(p) { if (st.pts?.length === 1) rubber(st.pts[0], p); if (st.pts?.length === 2) drawItem({ k: 'dim', mode, x1: st.pts[0].x, y1: st.pts[0].y, x2: st.pts[1].x, y2: st.pts[1].y, ox: p.x, oy: p.y, h: dflt('dimH', 0.2), layer: P.curLayer }, '#38bdf8') } });
@@ -671,7 +683,7 @@ T.insert = { name: 'Insert', anchor: () => null,
   click(p) { if (!P.blocks?.[st.name]) return; P.lastBlock = st.name; addItem({ k: 'insert', name: st.name, x: r3(p.x), y: r3(p.y), sc: 1, rot: 0 }, 'Block "' + st.name + '" placed.') },
   preview(p) { if (P.blocks?.[st.name]) drawItem({ k: 'insert', name: st.name, x: p.x, y: p.y, sc: 1, rot: 0, lv: cur, layer: P.curLayer }, '#38bdf8') } };
 function setTool(t, keepSel) {
-  if (!T[t]) return; if (t !== 'select') lastTool = t;
+  if (!T[t]) return; if (t !== 'select') { lastTool = t; if (F.view) { setView(null) } }
   tool = t; st = {}; hover = null; snapPt = null;
   if (!T[t].sel && t !== 'select' && !keepSel) S = S.filter(() => false);
   if (T[t].sel) { if (S.length) begin(); else st.step = 'pick' } else T[t].start?.(); stInit = JSON.stringify(st);
@@ -681,6 +693,7 @@ function setTool(t, keepSel) {
 function begin() { st.step = T[tool].first; T[tool].begin?.() }
 function refresh() { const t = T[tool], msg = st.step === 'pick' ? 'Select the objects to ' + t.name.toLowerCase() + ', then press Enter (or right-click).' : t.prompt(); $('#cmdL').textContent = (t.name === 'Command' ? 'Command' : t.name.toUpperCase()) + ':'; $('#hTip').textContent = msg; log(msg); drawPlan() }
 function click(p, ev) {
+  if (F.view) return;
   if (tool === 'select' || st.step === 'pick') {
     const r = pick(p);
     if (r) { if (ev?.shiftKey) S = S.filter(s => !(s.k === r.k && s.id === r.id)); else if (!isSel(r.k, r.id)) S.push(r) }
@@ -697,7 +710,7 @@ cv.addEventListener('pointerdown', e => {
   cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); moved = false; lastPtr = e.pointerType; downAt = [e.clientX, e.clientY, e.button, e.clientX, e.clientY];
   if (ptrs.size === 2) { box = null; grip = null; const [a, b] = [...ptrs.values()]; pinch = { d: D(a[0] - b[0], a[1] - b[1]), s: cam.s, ox: cam.ox, oy: cam.oy, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; return }
   const r = cv.getBoundingClientRect(), p = S2W(e.clientX - r.left, e.clientY - r.top);
-  if (selecting() && e.button === 0) { const g = gripHit(p); if (g) { grip = g; gripStart = JSON.stringify(P); return } if (e.pointerType === 'mouse' && !pick(p)) box = { a: p } }
+  if (selecting() && e.button === 0 && !F.view) { const g = gripHit(p); if (g) { grip = g; gripStart = JSON.stringify(P); return } if (e.pointerType === 'mouse' && !pick(p)) box = { a: p } }
 });
 cv.addEventListener('pointermove', e => {
   const r = cv.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
@@ -734,6 +747,7 @@ const ALIAS = { V: 'select', SEL: 'select', W: 'wall', WALL: 'wall', RM: 'rect',
   T: 'text', DT: 'text', MT: 'text', TEXT: 'text', MTEXT: 'text', DIM: 'dim', DAL: 'dim', DIMALIGNED: 'dim', DLI: 'dimli', DIMLINEAR: 'dimli',
   M: 'move', MOVE: 'move', CO: 'copy', CP: 'copy', COPY: 'copy', RO: 'rotate', ROTATE: 'rotate', MI: 'mirror', MIRROR: 'mirror', SC: 'scale', SCALE: 'scale', O: 'offset', OFFSET: 'offset',
   BM: 'beam', BEAM: 'beam', RP: 'ramp', RAMP: 'ramp', HR: 'rail', HANDRAIL: 'rail', PV: 'paving', PAVING: 'paving', RS: 'roof', ROOF: 'roof',
+  SE: 'section', SECTION: 'section',
   TR: 'trim', TRIM: 'trim', EX: 'extend', EXTEND: 'extend', F: 'fillet', FILLET: 'fillet', AR: 'array', ARRAY: 'array', E: 'erase', ERASE: 'erase', X: 'explode', EXPLODE: 'explode', MA: 'match', MATCHPROP: 'match' };
 const NUM = '(-?\\d+(?:\\.\\d+)?)';
 function command(raw) {
@@ -791,9 +805,12 @@ addEventListener('keydown', e => {
 /* ---------------- side & properties panels ---------------- */
 function renderSide() {
   const lvs = [...P.levels].sort((a, b) => b.elev - a.elev), q = quantities(P), nd = P.draft.filter(d => d.lv === dlv()).length;
-  $('#side').innerHTML = `<h3>Storeys</h3>${lvs.map(l => `<div class="lv" data-lv="${esc(l.id)}" aria-current="${l.id === cur && !F.found}"><b>${esc(l.name)}</b><span class="mono">+${nf(l.elev)}</span></div>`).join('')}
-  <div class="lv" data-fnd aria-current="${F.found}"><b>Foundations</b><span class="mono">${nf(foundSet(P).gl - foundSet(P).depth)}</span></div>
+  $('#side').innerHTML = `<h3>Storeys</h3>${lvs.map(l => `<div class="lv" data-lv="${esc(l.id)}" aria-current="${l.id === cur && !F.found && !F.view}"><b>${esc(l.name)}</b><span class="mono">+${nf(l.elev)}</span></div>`).join('')}
+  <div class="lv" data-fnd aria-current="${F.found && !F.view}"><b>Foundations</b><span class="mono">${nf(foundSet(P).gl - foundSet(P).depth)}</span></div>
+  ${vwRow({ t: 'roof' }, 'Roof plan')}
   <button class="b" id="addLv" style="width:100%">+ Add storey above</button>
+  <h3>Sections and elevations</h3>${Object.keys(SIDES).map(k => vwRow({ t: 'el', side: k }, SIDES[k][0])).join('')}${P.sections.map(q => vwRow({ t: 'sec', id: q.id }, q.name)).join('')}<button class="b" id="addSec" style="width:100%">+ Cut a new section</button>
+  ${P.src ? `<h3>Drawing</h3><p class="note" style="margin:0 0 6px;overflow-wrap:anywhere">${esc(P.src.file)}</p><button class="b ${P.src.v < IMPORT_V ? 'p' : ''}" id="srcGo" style="width:100%">${P.src.v < IMPORT_V ? 'Rebuild with the latest reading' : 'Rebuild from this drawing'}</button>` : ''}
   <h3 id="layers">Layers</h3><div class="lys">${P.layers.map(l => `<div class="ly" data-ly="${esc(l.id)}" aria-current="${l.id === P.curLayer}"><input type="color" value="${esc(l.color)}" data-lyc aria-label="Layer colour"><input class="lyn" value="${esc(l.name)}" data-lyn aria-label="Layer name"><button class="ib ${l.on !== false ? 'on' : ''}" data-lyon title="Show or hide">${l.on !== false ? 'ON' : 'OFF'}</button><button class="ib ${l.lock ? 'lk' : ''}" data-lylk title="Lock or unlock">${l.lock ? 'LOCK' : 'OPEN'}</button></div>`).join('')}</div>
   <button class="b" id="addLy" style="width:100%">+ New layer</button><p class="note" style="margin:4px 0 0">Tap a layer's row to draw on it. Walls, doors and windows are always shown.</p>
   ${Object.keys(P.blocks || {}).length ? `<h3>Blocks</h3><div class="tree">${Object.keys(P.blocks).map(n => `<div data-blk="${esc(n)}"><span>${esc(n)}</span><span class="mono">Place</span></div>`).join('')}</div>` : ''}
@@ -803,9 +820,10 @@ function renderSide() {
   ${P.pave.filter(a => a.lv === cur).map(a => `<div data-s="pave:${esc(a.id)}" class="${isSel('pave', a.id) ? 'sel' : ''}"><span>${a.kind === 'ramp' ? 'Ramp' : esc(a.name || 'Paving')}</span><span class="mono">${a.kind === 'rail' || a.kind === 'beam' ? nf(D(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1])) + ' m' : a.kind === 'ramp' ? nf(rampSlope(a).run) + ' m' : nf(paveArea(a), 0) + ' m²'}</span></div>`).join('')}
   ${nd ? `<div data-alld><span>Drawing items</span><span class="mono">${nd}</span></div>` : ''}</div>
   <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b><span>Floor slab area</span><b>${nf(q.slabArea)} m²</b>${q.paveArea ? `<span>Paving area</span><b>${nf(q.paveArea)} m²</b><span>Paving concrete</span><b>${nf(q.paveVol)} m³</b>` : ''}${q.roofArea ? `<span>Roof slab area</span><b>${nf(q.roofArea)} m²</b><span>Roof concrete</span><b>${nf(q.roofVol)} m³</b>` : ''}${q.beamLen ? `<span>Roof beams</span><b>${nf(q.beamLen)} m (${nf(q.beamVol)} m³)</b>` : ''}${q.gbLen ? `<span>Ground beams</span><b>${nf(q.gbLen)} m (${nf(q.gbVol)} m³)</b>` : ''}${q.railLen ? `<span>Handrail</span><b>${nf(q.railLen)} m</b>` : ''}${q.ramps ? `<span>Ramps</span><b>${q.ramps} (${nf(q.rampVol)} m³)</b>` : ''}</div>`;
-  $('#hLv').textContent = (F.found ? 'Foundations' : level(P, cur).name) + ' · ' + (P.layers.find(l => l.id === P.curLayer)?.name || '0');
-  $('[data-fnd]').onclick = () => { F.found = true; cur = [...P.levels].sort((a, b) => a.elev - b.elev)[0].id; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() };
-  document.querySelectorAll('[data-lv]').forEach(d => d.onclick = () => { F.found = false; cur = d.dataset.lv; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() });
+  $('#hLv').textContent = F.view ? viewName() : (F.found ? 'Foundations' : level(P, cur).name) + ' · ' + (P.layers.find(l => l.id === P.curLayer)?.name || '0');
+  document.querySelectorAll('[data-vw]').forEach(d => d.onclick = () => setView(JSON.parse(d.dataset.vw))); if ($('#addSec')) $('#addSec').onclick = () => { if (F.view) setView(null); F.found = false; renderSide(); setTool('section') }; if ($('#srcGo')) $('#srcGo').onclick = () => rebuildFromDrawing();
+  $('[data-fnd]').onclick = () => { F.view = null; F.found = true; cur = [...P.levels].sort((a, b) => a.elev - b.elev)[0].id; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() };
+  document.querySelectorAll('[data-lv]').forEach(d => d.onclick = () => { F.found = false; F.view = null; cur = d.dataset.lv; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() });
   $('#addLv').onclick = () => { const top = [...P.levels].sort((a, b) => b.elev - a.elev)[0], id = uid('L');
     edit('Storey added.', () => P.levels.push({ id, name: P.levels.length === 1 ? 'First floor' : 'Floor ' + (P.levels.length + 1), elev: r3(top.elev + top.height + (P.settings.slabT || 0.15)), height: top.height })); cur = id; renderSide(); renderProps(); drawPlan() };
   document.querySelectorAll('[data-s]').forEach(d => d.onclick = () => { const [k, id] = d.dataset.s.split(':'); setTool('select'); S = [{ k, id }]; afterSelect() });
@@ -820,7 +838,7 @@ function renderSide() {
   $('#addLy').onclick = () => { const id = uid('Y'); edit('Layer added.', () => { P.layers.push({ id, name: 'Layer ' + P.layers.length, color: ['#f87171', '#60a5fa', '#e879f9', '#22d3ee', '#4ade80', '#facc15'][P.layers.length % 6], on: true, lock: false }); P.curLayer = id }) };
 }
 function field(lbl, key, val, opt = {}) { return `<label class="f">${esc(lbl)}${opt.sel ? `<select data-k="${key}">${opt.sel.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : `<input data-k="${key}" value="${esc(val)}" inputmode="${opt.text ? 'text' : 'decimal'}" ${opt.ph ? `placeholder="${esc(opt.ph)}"` : ''}>`}</label>` }
-const HELP = `<details><summary>How to draw</summary><p class="note">Pick a tool from the bar above the plan or the rail on the left, or just start typing a command and press Enter or Space. Click points on the plan, or type them: a length (in the direction of the cursor), @dx,dy, @length&lt;angle, or #x,y for an exact position. Enter or right-click finishes; Enter on an empty line repeats the last command; Esc cancels. Modify tools work on what is selected — select first, or start the tool and pick objects, then press Enter. Drag left-to-right for a window selection (only objects fully inside), right-to-left for a crossing selection (anything it touches). Drag a blue grip to stretch. Closed shapes (rectangles, closed polylines, polygons, circles, ellipses) can be filled with a material — concrete, timber, steel, earth and more — from their properties. Import drawings, on the top bar, builds the walls, doors and windows from a PDF drawing set exported from AutoCAD or Revit: it finds the floor plans, works out each one's scale from its dimensions, puts each block in its place using the overall plan, builds a named open area (such as OPEN AREA) as concrete paving with its ramps and the walkway around it, and takes the wall height and floor level from the sections. It then lines up the foundation plans, roof plan, details and door and window legends with the floor plans, and adds the footing sizes, columns, roof outline, corridor level, handrails and real opening sizes they show; the import window lists what each sheet added. Untick anything you don't want before pressing Build it, then check the walls against the faint drawing underneath (hide it under Drawing settings) and fix what it missed with the drawing tools. The Library button holds ready-made doors, windows, columns, beams, ramps, handrails and slabs: pick one, press Use, then click on the plan. Sizes read from an imported drawing set are added to it, and you can add your own by selecting something on the plan first. Beam (BM), Ramp (RP), Handrail (HR), Paving (PV) and Roof slab (RS) are also on the bar above the plan. Click Foundations under the storeys to see the footings worked out from the ground floor walls and columns, change their sizes, and get excavation and concrete quantities. Ctrl+C / Ctrl+V copy and paste at the cursor, Ctrl+A selects everything on the storey. F3 object snaps, F8 ortho, F9 grid snap, F10 polar (15° steps). Move around: drag with the wheel button, right button or two fingers; scroll or pinch to zoom. In 3D, scrolling zooms towards the pointer, the + and − buttons zoom, and double-clicking a spot turns the view around it and moves in closer.</p></details>
+const HELP = `<details><summary>How to draw</summary><p class="note">Pick a tool from the bar above the plan or the rail on the left, or just start typing a command and press Enter or Space. Click points on the plan, or type them: a length (in the direction of the cursor), @dx,dy, @length&lt;angle, or #x,y for an exact position. Enter or right-click finishes; Enter on an empty line repeats the last command; Esc cancels. Modify tools work on what is selected — select first, or start the tool and pick objects, then press Enter. Drag left-to-right for a window selection (only objects fully inside), right-to-left for a crossing selection (anything it touches). Drag a blue grip to stretch. Closed shapes (rectangles, closed polylines, polygons, circles, ellipses) can be filled with a material — concrete, timber, steel, earth and more — from their properties. Import drawings, on the top bar, builds the walls, doors and windows from a PDF drawing set exported from AutoCAD or Revit: it finds the floor plans, works out each one's scale from its dimensions, puts each block in its place using the overall plan, builds a named open area (such as OPEN AREA) as concrete paving with its ramps and the walkway around it, and takes the wall height and floor level from the sections. It then lines up the foundation plans, roof plan, details and door and window legends with the floor plans, and adds the footing sizes, columns, roof outline, corridor level, handrails and real opening sizes they show; the import window lists what each sheet added. Untick anything you don't want before pressing Build it, then check the walls against the faint drawing underneath (hide it under Drawing settings) and fix what it missed with the drawing tools. The drawing is kept with the project on this computer, so it never has to be chosen again: when KEYSTONE gets better at reading drawings it offers to rebuild, keeping anything you changed yourself. DRAWING at the bottom shows or hides the original under the walls, BEAMS shows the beams over, and DIMS shows wall lengths. Roof plan, elevations and sections are listed under the storeys; they are drawn from the model and follow your changes. Use + Cut a new section (SE) to make your own: click the start, the end, then the side to look towards. The Library button holds ready-made doors, windows, columns, beams, ramps, handrails and slabs: pick one, press Use, then click on the plan. Sizes read from an imported drawing set are added to it, and you can add your own by selecting something on the plan first. Beam (BM), Ramp (RP), Handrail (HR), Paving (PV) and Roof slab (RS) are also on the bar above the plan. Click Foundations under the storeys to see the footings worked out from the ground floor walls and columns, change their sizes, and get excavation and concrete quantities. Ctrl+C / Ctrl+V copy and paste at the cursor, Ctrl+A selects everything on the storey. F3 object snaps, F8 ortho, F9 grid snap, F10 polar (15° steps). Move around: drag with the wheel button, right button or two fingers; scroll or pinch to zoom. In 3D, scrolling zooms towards the pointer, the + and − buttons zoom, and double-clicking a spot turns the view around it and moves in closer.</p></details>
 <details><summary>Command list</summary><p class="note mono" style="line-height:1.7">L line · PL polyline · REC rectangle · C circle · A arc · POL polygon · EL ellipse · SPL spline · H hatch · T text · DLI linear dim · DAL aligned dim<br>M move · CO copy · RO rotate · MI mirror · SC scale · O offset · TR trim · EX extend · F fillet · AR array · X explode · E erase · MA match properties<br>B make block · I insert block · PLOT print to PDF / DXF export &amp; import<br>W wall · RM room · DR door · WN window · COL column · DI distance · LA layers · Z zoom all · U undo</p></details>`;
 function draftProps(e) {
   const lyrs = P.layers.map(l => [l.id, l.name]), base = field('Layer', 'layer', e.layer || '0', { sel: lyrs }) + `<div class="g2">${field('Colour', 'color', e.color || '', { sel: COLORS })}${e.k === 'text' || e.k === 'hatch' || e.k === 'dim' ? '' : field('Linetype', 'lt', e.lt || 'cont', { sel: Object.entries(LTYPES).map(([k, v]) => [k, v[0]]) })}</div>`
@@ -861,7 +879,7 @@ function padProps(c) { const f = foundSet(P), pw = c.pw ?? f.pw, pd = c.pd ?? f.
 function matAreas() { const a = {}; for (const d of P.draft) if (visible(d)) { const pat = d.k === 'hatch' ? d.pat : FILLABLE(d) && d.fill ? d.fill : null; if (pat) a[pat] = (a[pat] || 0) + polyArea(d.k === 'hatch' ? d.pts : fillPts(d)) }
   return Object.keys(a).length ? `<h3>Filled areas</h3><div class="qty">${Object.entries(a).map(([k, v]) => `<span>${esc(HATCHES[k] || k)}</span><b>${nf(v)} m²</b>`).join('')}</div>` : '' }
 function renderProps() {
-  const s = one(), el = find(s), lv = level(P, cur); let h = '';
+  const s = one(), el = find(s), lv = level(P, cur); let h = ''; if (F.view) { $('#props').innerHTML = viewProps(); return bindViewProps() }
   if (S.length > 1) {
     const kinds = {}; for (const r of S) { const n = kindName(r); kinds[n] = (kinds[n] || 0) + 1 }
     h = `<h3>${S.length} selected</h3><div class="qty">${Object.entries(kinds).map(([k, n]) => `<span>${esc(k)}</span><b>${n}</b>`).join('')}</div><p></p>`
@@ -876,7 +894,6 @@ function renderProps() {
     <div class="g2">${field('Text height (m)', 'tH', dflt('textH', 0.25))}${field('Dim text (m)', 'dmH', dflt('dimH', 0.2))}</div>${field('Hatch pattern', 'hP', dflt('hatch', 'ansi31'), { sel: Object.entries(HATCHES) })}
     <h3>This storey</h3>${field('Name', 'lvName', lv.name, { text: true })}<div class="g2">${field('Floor level (m)', 'lvElev', lv.elev)}${field('Wall height (m)', 'lvH', lv.height)}</div>
     ${P.levels.length > 1 ? `<button class="b" id="copyDown" style="width:100%;margin-bottom:6px">Copy walls from storey below</button><button class="b" id="delLv" style="width:100%">Delete this storey</button>` : `<button class="b" id="copyUp" style="width:100%">Add storey with these walls</button>`}
-    ${UNDER.length && UNDER.lv === cur ? field('Imported drawing underneath', 'under', F.under ? 'yes' : 'no', { sel: [['yes', 'Show'], ['no', 'Hide']] }) : ''}
     ${matAreas()}<h3>Slabs</h3>${field('Slab thickness (m)', 'slabT', P.settings.slabT ?? 0.15)}${field('Roof', 'roofSlab', P.settings.roofSlab === false ? 'no' : 'yes', { sel: [['yes', 'Flat concrete roof slab'], ['no', 'No roof (open top)']] })}${HELP}`;
   } else if (s.k === 'wall') {
     const L = wallLen(el), hh = wallH(P, el), oa = openingsOf(P, el.id).reduce((s, o) => s + o.w * o.h, 0);
@@ -889,7 +906,7 @@ function renderProps() {
     const w = P.walls.find(x => x.id === el.wall);
     h = `<h3>${el.kind === 'door' ? 'Door' : 'Window'}${el.mark ? ' ' + esc(el.mark) : ''}</h3>${field('Kind', 'kind', el.kind, { sel: [['door', 'Door'], ['window', 'Window']] })}
     <div class="g2">${field('Width (m)', 'w', el.w)}${field('Height (m)', 'h', el.h)}</div><div class="g2">${field('Sill (m)', 'sill', el.sill)}${field('Centre from wall start', 'off', nf(el.off, 3).replace(/,/g, ''))}</div>
-    ${el.kind === 'window' ? field('Style', 'louv', el.louv ? '1' : '', { sel: [['', 'Glass'], ['1', 'Louvre blades']] }) : ''}<p class="note">Wall is ${nf(wallLen(w))} m long.</p><button class="b" id="del" style="width:100%">Delete</button>`;
+    ${el.kind === 'door' ? `<div class="g2">${field('Hinge', 'hs', el.hs === 'b' ? 'b' : 'a', { sel: [['a', 'This end'], ['b', 'Other end']] })}${field('Opens', 'sw', el.sw === -1 ? '-1' : '1', { sel: [['1', 'This side'], ['-1', 'Other side']] })}</div>` : ''}${el.kind === 'window' ? field('Style', 'louv', el.louv ? '1' : '', { sel: [['', 'Glass'], ['1', 'Louvre blades']] }) : ''}<p class="note">Wall is ${nf(wallLen(w))} m long.</p><button class="b" id="del" style="width:100%">Delete</button>`;
   } else if (s.k === 'col') {
     h = (F.found ? padProps(el) : '') + `<h3>Column</h3>${field('Size (m)', 's', el.s)}<div class="g2">${field('X (m)', 'x', el.x)}${field('Y (m)', 'y', r3(-el.y))}</div><button class="b" id="del" style="width:100%">Delete column</button>`;
   } else if (s.k === 'pave') h = paveProps(el);
@@ -909,6 +926,8 @@ function copyStorey() { const lvs = [...P.levels].sort((a, b) => a.elev - b.elev
 function setProp(k, v) {
   const num = parseFloat(String(v).replace(/[^0-9.\-]/g, '')), s = one(), el = find(s), lv = level(P, cur);
   const ok = (x, lo, hi) => isFinite(x) && x >= lo && x <= hi;
+  if (s?.k === 'open' && el && k === 'hs') return edit('Door hinge changed.', () => el.hs = v);
+  if (s?.k === 'open' && el && k === 'sw') return edit('Door swing changed.', () => el.sw = +v);
   if (s?.k === 'open' && el && k === 'louv') return edit('Window style changed.', () => { if (v) el.louv = true; else delete el.louv });
   if (s?.k === 'pave' && el && ['pvName', 'pvTop', 'pvT', 'rpLow', 'rpHigh', 'rfBase', 'rfUp', 'rlH', 'bmW', 'bmD'].includes(k)) {
     if (k === 'bmW' && ok(num, 0.05, 2)) return edit('Beam width set.', () => el.w = num);
@@ -938,7 +957,6 @@ function setProp(k, v) {
     if (ok(num, 0.05, 100)) return edit(null, () => el.fsc = num); return toast('Please enter a sensible number') }
   if (!el) {
     if (k === 'curType') { P.curType = v; return changed() }
-    if (k === 'under') { F.under = v === 'yes'; return drawPlan() }
     const d = P.defaults; d.door ||= { w: 0.9, h: 2.1, sill: 0 }; d.window ||= { w: 1.5, h: 1.2, sill: 0.9 };
     const map = { dW: ['door', 'w'], dH: ['door', 'h'], nW: ['window', 'w'], nH: ['window', 'h'], nS: ['window', 'sill'] };
     if (map[k] && ok(num, 0, 6)) { d[map[k][0]][map[k][1]] = num; delete d[map[k][0]].mark; return changed() }
@@ -1021,8 +1039,8 @@ function build3D() {
         fr(o.w, bar, 0, top2 - bar / 2); if (o.kind === 'window') fr(o.w, bar, 0, o.sill + bar / 2); fr(bar, hh, -o.w / 2 + bar / 2, o.sill + hh / 2); fr(bar, hh, o.w / 2 - bar / 2, o.sill + hh / 2);
         if (o.kind === 'window' && o.louv) { const iw = o.w - 2 * bar, ih = hh - 2 * bar, n = Math.max(2, Math.round(ih / 0.13)), g = new THREE.InstancedMesh(new THREE.BoxGeometry(iw, 0.13, 0.012), oS ? M.sel : M.blade, n), mx = new THREE.Matrix4(), rx = new THREE.Matrix4().makeRotationX(0.75); for (let i = 0; i < n; i++) g.setMatrixAt(i, mx.makeTranslation(0, (i + 0.5) * ih / n - ih / 2, 0).multiply(rx)); g.position.set(px, base + o.sill + hh / 2, pz); g.rotation.y = ry; g.castShadow = g.receiveShadow = true; g.userData = { k: 'open', id: o.id }; grp.add(g); const nb = Math.round(o.w / 0.61); for (let i = 1; i < nb; i++) fr(0.035, hh - 2 * bar, -o.w / 2 + o.w * i / nb, o.sill + hh / 2) }
         else if (o.kind === 'window') { add(new THREE.BoxGeometry(o.w - 2 * bar, hh - 2 * bar, 0.012), M.glass, px, base + o.sill + hh / 2, pz, ry, { k: 'open', id: o.id }).castShadow = false; fr(0.035, hh - 2 * bar, 0, o.sill + hh / 2) }
-        else { const lw = o.w - 2 * bar, piv = new THREE.Group(), hx = px - e.ux * (o.w / 2 - bar), hz = pz - e.uy * (o.w / 2 - bar); piv.position.set(hx, base, hz); piv.rotation.y = ry - 0.45;
-          const leaf = new THREE.Mesh(new THREE.BoxGeometry(lw, hh - bar, 0.045), oS ? M.sel : M.door); leaf.position.set(lw / 2, (hh - bar) / 2, 0); leaf.castShadow = true; leaf.userData = { k: 'open', id: o.id }; piv.add(leaf); grp.add(piv) } }
+        else { const lw = o.w - 2 * bar, piv = new THREE.Group(), hx = px - e.ux * (o.w / 2 - bar), hz = pz - e.uy * (o.w / 2 - bar); const sE = o.hs === 'b' ? -1 : 1, sW = o.sw === -1 ? -1 : 1; piv.position.set(px - e.ux * (o.w / 2 - bar) * sE, base, pz - e.uy * (o.w / 2 - bar) * sE); piv.rotation.y = ry - 0.45 * sE * sW;
+          const leaf = new THREE.Mesh(new THREE.BoxGeometry(lw, hh - bar, 0.045), oS ? M.sel : M.door); leaf.position.set(lw / 2 * sE, (hh - bar) / 2, 0); leaf.castShadow = true; leaf.userData = { k: 'open', id: o.id }; piv.add(leaf); grp.add(piv) } }
       piece(c, e.len, 0, H);
     }
     for (const cl of P.columns.filter(c => c.lv === lv.id)) add(new THREE.BoxGeometry(cl.s, lv.height, cl.s), isSel('col', cl.id) ? M.sel : M.col, cl.x, base + lv.height / 2, cl.y, 0, { k: 'col', id: cl.id });
@@ -1073,7 +1091,8 @@ $('#b3cut').onclick = e => { v3s.cut = !v3s.cut; e.currentTarget.setAttribute('a
 
 /* ---------------- views, toggles ---------------- */
 document.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { document.querySelectorAll('[data-v]').forEach(x => x.setAttribute('aria-pressed', x === b)); const st = $('#stage'); st.classList.toggle('plan', b.dataset.v === 'plan'); st.classList.toggle('v3d', b.dataset.v === '3d'); requestAnimationFrame(() => { sizePlan(); fitPlan(); size3(); fit3D() }) });
-document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { F[b.dataset.f] = !F[b.dataset.f]; b.setAttribute('aria-pressed', F[b.dataset.f]); drawPlan() });
+document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { const k = b.dataset.f; F[k] = !F[k]; b.setAttribute('aria-pressed', F[k]); if (['dims', 'beams', 'under'].includes(k)) { (P.defaults.show ||= {})[k] = F[k]; store.set('ks2:current', JSON.stringify(P)) } if (k === 'under' && F.under) needUnder(); drawPlan() });
+function syncShow() { const q = P.defaults.show || {}; F.dims = q.dims ?? !P.src; F.beams = !!q.beams; F.under = !!q.under; for (const k of ['dims', 'beams', 'under']) $(`[data-f=${k}]`)?.setAttribute('aria-pressed', F[k]); const u = $('[data-f=under]'); if (u) u.hidden = !P.src; if (F.under) needUnder() }
 document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => setTool(b.dataset.t));
 $('#bUndo').onclick = undo; $('#bEnter').onclick = () => { const c = $('#cmd'), v = c.value; c.value = ''; command(v) }; $('#bEsc').onclick = () => { $('#cmd').value = ''; cancel() }; $('#bRedo').onclick = redo;
 $('#pname').onchange = e => edit('Project renamed.', () => P.name = e.target.value.trim() || 'Untitled');
@@ -1102,8 +1121,8 @@ $('#bOpen').onclick = async () => {
   $('#mcard').querySelectorAll('[data-id]').forEach(b => b.onclick = () => { const p = ps.find(x => x.id === b.dataset.id); try { loadProject(JSON.parse(p.data)) } catch (e) { toast('Could not open that project') } closeModal() });
   $('#mFile').onclick = () => $('#fOpen').click(); $('#mClose').onclick = closeModal;
 };
-function loadProject(np) { if (!np?.walls || !np.levels?.length) return toast('That is not a KEYSTONE project'); cloudSave(); UNDER = []; P = norm(np); cur = P.levels[0].id; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); toast('Opened ' + P.name) }
-$('#bNew').onclick = () => { cloudSave(); UNDER = []; P = norm(newProject('New project')); cur = 'L1'; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); setTool('rect'); toast('New project — draw a room to start') };
+function loadProject(np) { if (!np?.walls || !np.levels?.length) return toast('That is not a KEYSTONE project'); cloudSave(); UNDER = []; P = norm(np); F.view = null; F.found = false; syncShow(); cur = P.levels[0].id; S = []; setTimeout(offerRebuild, 400); undoS = []; redoS = []; fitted = false; changed(); fitPlan(); toast('Opened ' + P.name) }
+$('#bNew').onclick = () => { cloudSave(); UNDER = []; P = norm(newProject('New project')); F.view = null; F.found = false; syncShow(); cur = 'L1'; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); setTool('rect'); toast('New project — draw a room to start') };
 $('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { loadProject(JSON.parse(await f.text())); closeModal() } catch (err) { toast('Could not read that file') } };
 const OK_EXT = /\.(gif|png|jpe?g|webp|txt|json|md|docx|pptx|csv|html|svg|pdf|xlsx|zip)$/i;
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })();
@@ -1141,7 +1160,7 @@ function dxfPrims() {
     for (const o of F.found ? [] : openingsOf(P, e.w.id)) {
       const a = e.eA + o.off - o.w / 2, b = e.eA + o.off + o.w / 2, P0 = A(a), P1 = A(b);
       if (o.kind === 'window') for (const k of [-0.35, 0.35]) out.push({ t: 'line', layer: 'A-GLAZ', x1: P0.x + nx * t * k, y1: P0.y + ny * t * k, x2: P1.x + nx * t * k, y2: P1.y + ny * t * k });
-      else { const hx = P0.x + nx * t, hy = P0.y + ny * t, a0 = Math.atan2(e.uy, e.ux); out.push({ t: 'line', layer: 'A-DOOR', x1: hx, y1: hy, x2: hx + Math.cos(a0 + Math.PI / 2) * o.w, y2: hy + Math.sin(a0 + Math.PI / 2) * o.w }); out.push({ t: 'arc', layer: 'A-DOOR', cx: hx, cy: hy, r: o.w, a0, a1: a0 + Math.PI / 2 }) }
+      else { const G = swingG(e, o), a0 = Math.atan2(G.cy, G.cx), a1 = Math.atan2(G.ly, G.lx), fw = G.cx * G.ly - G.cy * G.lx > 0; out.push({ t: 'line', layer: 'A-DOOR', x1: G.hx, y1: G.hy, x2: G.hx + G.lx * o.w, y2: G.hy + G.ly * o.w }); out.push({ t: 'arc', layer: 'A-DOOR', cx: G.hx, cy: G.hy, r: o.w, a0: fw ? a0 : a1, a1: fw ? a1 : a0 }) }
     }
   }
   if (F.found) { const FD = foundations(P); for (const t of FD.strips) { const h = t.fw / 2, nx = -t.uy * h, ny = t.ux * h; out.push({ t: 'poly', layer: 'S-FOOT', lt: 'hidden', closed: true, pts: [[t.ax + nx, t.ay + ny], [t.bx + nx, t.by + ny], [t.bx - nx, t.by - ny], [t.ax - nx, t.ay - ny]] }) }
@@ -1165,6 +1184,7 @@ function dxfPrims() {
   return out;
 }
 function exportDXF() {
+  if (F.view) return toast('DXF export works on the storeys and foundations. Print this view to PDF instead');
   const prims = dxfPrims(); if (!prims.length) return toast('Nothing on this storey to export');
   const layers = [...P.layers, { name: 'A-WALL', color: '#ffffff' }, { name: 'A-DOOR', color: '#ff7f00' }, { name: 'A-GLAZ', color: '#00ffff' }, { name: 'S-COLS', color: '#0000ff' }, { name: 'S-FOOT', color: '#808080' }];
   giveFile(fname(' - ' + level(P, cur).name + '.dxf'), toDXF(prims, layers), 'application/dxf');
@@ -1235,7 +1255,7 @@ function openOutput() {
     <div class="g2">${sel('pp', 'Paper', Object.keys(PAPER).map(k => [k, k]), dflt('plotPaper', 'A3'))}${sel('po', 'Orientation', [['l', 'Landscape'], ['p', 'Portrait']], dflt('plotOrient', 'l'))}</div>
     <div class="g2">${sel('ps', 'Scale', [['0', 'Fit to paper'], ['20', '1:20'], ['50', '1:50'], ['100', '1:100'], ['200', '1:200'], ['500', '1:500'], ['1000', '1:1000']], dflt('plotScale', '100'))}${sel('pa', 'What to print', [['ext', 'Whole storey'], ['view', 'What is on screen']], 'ext')}</div>
     ${sel('pm', 'Colours', [['1', 'Black and white'], ['0', 'Colour']], '1')}
-    <label class="f">Drawing title<input id="pt" value="${esc(F.found ? 'Foundation plan' : level(P, cur).name + ' plan')}"></label>
+    <label class="f">Drawing title<input id="pt" value="${esc(F.view ? viewName() : F.found ? 'Foundation plan' : level(P, cur).name + ' plan')}"></label>
     <div class="g2"><label class="f">Drawn by<input id="pd" value="${esc(dflt('drawnBy', ''))}"></label><label class="f">Sheet no.<input id="pn" value="${esc(dflt('sheetNo', 'A-101'))}"></label></div>
     <button class="b p" id="mPdf" style="width:100%">Make PDF</button>
     <h3 class="mh">DXF — for AutoCAD</h3><p class="note">Export sends this storey (walls, doors, windows, columns and all drawing items) as a DXF that AutoCAD opens. To bring an AutoCAD drawing in, save it as DXF in AutoCAD first (Save As → DXF); DWG files can't be read here.</p>
@@ -1256,7 +1276,7 @@ const paveArea = a => polyArea(a.pts) - (a.hole ? polyArea(a.hole) : 0);
 const beamPts = a => { const [p, q] = a.pts, L = D(q[0] - p[0], q[1] - p[1]) || 1, nx = -(q[1] - p[1]) / L * a.w / 2, ny = (q[0] - p[0]) / L * a.w / 2; return [[p[0] + nx, p[1] + ny], [q[0] + nx, q[1] + ny], [q[0] - nx, q[1] - ny], [p[0] - nx, p[1] - ny]] };
 function drawPave() {
   for (const a of P.pave) { if (a.lv !== cur) continue; const sel = isSel('pave', a.id), hv = !PLOT && hover?.k === 'pave' && hover.id === a.id;
-    if (a.kind === 'beam') { if (a.ground || PLOT) continue; cx.setLineDash([7, 5]); cx.strokeStyle = sel || hv ? '#fbbf24' : '#6d6ab8'; cx.lineWidth = sel ? 2 : 1; path(beamPts(a)); cx.stroke(); cx.setLineDash([]); continue }
+    if (a.kind === 'beam') { if (a.ground || PLOT || !(F.beams || sel)) continue; cx.setLineDash([7, 5]); cx.strokeStyle = sel || hv ? '#fbbf24' : '#6d6ab8'; cx.lineWidth = sel ? 2 : 1; path(beamPts(a)); cx.stroke(); cx.setLineDash([]); continue }
     if (a.kind === 'roof' || a.kind === 'rail') { const roof = a.kind === 'roof'; cx.setLineDash(roof ? [10, 6] : []); cx.strokeStyle = PLOT ? '#000000' : sel || hv ? '#fbbf24' : roof ? '#a78bfa' : '#5eead4'; cx.lineWidth = PLOT ? 0.35 * U() : sel ? 2.5 : 1.5; for (const r of [a.pts, a.hole].filter(Boolean)) { path(r, !roof); cx.stroke() } cx.setLineDash([]); continue }
     cx.beginPath(); for (const ring of [a.pts, a.hole].filter(Boolean)) ring.forEach((p, i) => { const [x, y] = W2S(p[0], p[1]); i ? cx.lineTo(x, y) : cx.moveTo(x, y) }), cx.closePath();
     cx.fillStyle = PLOT ? (a.kind === 'ramp' ? '#e5e5e5' : '#f2f2f2') : sel ? '#4a3b17' : a.kind === 'ramp' ? (hv ? '#3b4a60' : '#334155') : (hv ? '#273449' : '#1c2636'); cx.fill('evenodd');
@@ -1318,6 +1338,59 @@ function paveProps(el) {
     <details><summary>About levels</summary><p class="note">The top level is measured from this storey's floor, so a negative level is below the floor (for example a yard at ground level outside a raised building).</p></details><p></p><button class="b" id="del" style="width:100%">Delete paving</button>`;
 }
 
+/* ---------------- roof plan, sections and elevations ---------------- */
+const vwRow = (v, name) => `<div class="lv" data-vw='${esc(JSON.stringify(v))}' aria-current="${!!F.view && JSON.stringify(F.view) === JSON.stringify(v)}"><b>${esc(name)}</b></div>`;
+const curSec = () => F.view?.t === 'sec' ? P.sections.find(q => q.id === F.view.id) : null;
+const viewName = () => F.view?.t === 'roof' ? 'Roof plan' : F.view?.t === 'el' ? SIDES[F.view.side][0] : curSec()?.name || 'Section';
+function setView(v) { F.view = v; F._v = null; S = []; if (v) { F.found = false; if (!$('#stage').classList.contains('plan')) $('[data-v=plan]').click(); setTool('select') } renderSide(); renderProps(); refresh(); fitPlan(); rebuild3D() }
+function viewData() { if (F._v) return F._v; const v = F.view; if (!v) return null;
+  if (v.t === 'roof') { const rs = P.pave.filter(a => a.kind === 'roof'), top = [...P.levels].sort((a, b) => b.elev - a.elev)[0], rects = rs.length || P.settings.roofSlab === false ? [] : slabFor(P, top.id), all = [...rs.flatMap(a => a.pts), ...rects.flatMap(r => [[r.x0, r.z0], [r.x1, r.z1]])]; if (!all.length) return null; const xs = all.map(p => p[0]), ys = all.map(p => p[1]); return F._v = { rs, rects, top, bb: [Math.min(...xs) - 3, Math.min(...ys) - 3, Math.max(...xs) + 3, Math.max(...ys) + 3] } }
+  const q = v.t === 'el' ? elevation(P, v.side) : curSec(); if (!q) return null; return F._v = makeView(P, { ...q, cut: v.t === 'sec' }) }
+function drawView() {
+  const r = PLOT ? { width: PLOT.w, height: PLOT.h } : cv.getBoundingClientRect(); if (!r.width) return; cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fillRect(0, 0, r.width, r.height); const d = viewData(), ink = PLOT ? '#000000' : '#e2e8f0', mute = PLOT ? '#444444' : '#94a3b8', px = PLOT ? 0.18 * U() : 1;
+  const text = (x, y, t, h, o = {}) => { const [sx, sy] = W2S(x, y); cx.font = (o.b ? '700 ' : '500 ') + Math.max(PLOT ? 1 : o.min || 0, h * cam.s) + 'px Inter, sans-serif'; cx.fillStyle = o.c || ink; cx.textAlign = o.al || 'left'; cx.textBaseline = o.bl || 'middle'; if (o.rot) { cx.save(); cx.translate(sx, sy); cx.rotate(o.rot); cx.fillText(t, 0, 0); cx.restore() } else cx.fillText(t, sx, sy) };
+  const ln = (x0, y0, x1, y1) => { cx.beginPath(); cx.moveTo(...W2S(x0, y0)); cx.lineTo(...W2S(x1, y1)); cx.stroke() };
+  const dim = (x0, y0, x1, y1, t) => { cx.strokeStyle = mute; cx.lineWidth = px; ln(x0, y0, x1, y1); const L = D(x1 - x0, y1 - y0) || 1, k = 0.12; for (const [x, y] of [[x0, y0], [x1, y1]]) ln(x - k, y + k, x + k, y - k); const v = Math.abs(y1 - y0) > Math.abs(x1 - x0); if (!PLOT && L * cam.s < t.length * 6) return; text((x0 + x1) / 2 - (v ? 0.25 : 0), (y0 + y1) / 2 - (v ? 0 : 0.25), t, 0.26, { al: 'center', c: mute, min: 9.5, rot: v ? -Math.PI / 2 : 0 }) };
+  if (!d) { cx.fillStyle = mute; cx.font = '14px Inter, sans-serif'; cx.textAlign = 'center'; cx.fillText('There is nothing to show here yet. Draw some walls first.', r.width / 2, r.height / 2); return }
+  if (F.view.t === 'roof') {
+    for (const q of d.rects) { path([[q.x0, q.z0], [q.x1, q.z0], [q.x1, q.z1], [q.x0, q.z1]]); cx.fillStyle = PLOT ? '#f4f4f4' : '#26334a'; cx.fill() }
+    for (const a of d.rs) { cx.beginPath(); for (const ring of [a.pts, a.hole].filter(Boolean)) { ring.forEach((p, i) => i ? cx.lineTo(...W2S(...p)) : cx.moveTo(...W2S(...p))); cx.closePath() } cx.fillStyle = PLOT ? '#f4f4f4' : '#26334a'; cx.fill('evenodd'); cx.strokeStyle = ink; cx.lineWidth = px * 2.2; cx.stroke(); if (a.up) for (const [ring, s] of [[a.pts, 1], [a.hole, -1]]) if (ring) { path(ringIn(ring, 0.15 * s)); cx.lineWidth = px; cx.stroke() } }
+    cx.setLineDash(PLOT ? [1.6 * U(), 1 * U()] : [6, 4]); cx.lineWidth = px; cx.strokeStyle = PLOT ? '#000000' : '#a5b4fc'; for (const a of P.pave) if (a.kind === 'beam' && !a.ground) { path(beamPts(a)); cx.stroke() } cx.setLineDash([]);
+    for (const c of P.columns) { const h = c.s / 2; path([[c.x - h, c.y - h], [c.x + h, c.y - h], [c.x + h, c.y + h], [c.x - h, c.y + h]]); cx.fillStyle = PLOT ? '#000000' : '#a78bfa'; cx.fill() }
+    const [x0, y0, x1, y1] = [d.bb[0] + 3, d.bb[1] + 3, d.bb[2] - 3, d.bb[3] - 3]; dim(x0, y0 - 1.2, x1, y0 - 1.2, mm(x1 - x0)); dim(x0 - 1.2, y0, x0 - 1.2, y1, mm(y1 - y0)); for (const a of d.rs) if (a.hole) { const xs = a.hole.map(p => p[0]), ys = a.hole.map(p => p[1]); dim(Math.min(...xs), Math.min(...ys) + 1, Math.max(...xs), Math.min(...ys) + 1, mm(Math.max(...xs) - Math.min(...xs))); text((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2, 'OPEN BELOW', 0.5, { al: 'center', c: mute, min: 10 }) }
+    text(x0, y1 + 1.6, 'ROOF PLAN', 0.7, { b: 1, min: 11 }); return }
+  const isCut = F.view.t === 'sec', gl = d.gl, maxD = Math.max(1, ...d.seen.map(s => s.d)), quad = c => c.top ? [[c.a, -c.z0], [c.b, -c.z0], [c.b, -c.top[1]], [c.a, -c.top[0]]] : [[c.a, -c.z0], [c.b, -c.z0], [c.b, -c.z1], [c.a, -c.z1]];
+  const shade = k => { const a = [43, 57, 82], b = [20, 28, 42]; return 'rgb(' + a.map((v, i) => Math.round(v + (b[i] - v) * Math.min(1, k))).join(',') + ')' };
+  for (const s of d.seen) { if (s.z1 <= gl + 0.005) continue; const c = s.z0 < gl ? { ...s, z0: gl } : s, far = s.d / maxD; cx.strokeStyle = PLOT ? '#000000' : far > 0.6 ? '#64748b' : '#9fb0c8'; cx.lineWidth = PLOT ? (far > 0.5 ? 0.1 : 0.18) * U() : 1;
+    if (s.rail) { const n = Math.max(1, Math.round((c.b - c.a) / 1.8)); for (const k of [1 / 3, 2 / 3, 1]) ln(c.a, -(s.z0 + (s.z1 - s.z0) * k), c.b, -(s.z0 + (s.z1 - s.z0) * k)); for (let i = 0; i <= n; i++) { const x = c.a + (c.b - c.a) * i / n; ln(x, -s.z0, x, -s.z1) } continue }
+    path(quad(c)); cx.fillStyle = PLOT ? '#ffffff' : s.m === 'rc' && !s.pave ? shade(far * 0.8 + 0.1) : shade(far); cx.fill(); cx.stroke();
+    for (const o of s.ops || []) viewOpening(o, ln, px) }
+  if (isCut) { const e = [[d.u0 - 1.5, -gl], [d.u1 + 1.5, -gl], [d.u1 + 1.5, -d.z0 + 0.35], [d.u0 - 1.5, -d.z0 + 0.35]]; path(e); cx.fillStyle = PLOT ? '#ffffff' : '#141a22'; cx.fill(); drawFill(e, 'earth', 1, PLOT ? '#9a9a9a' : '#4b5563') }
+  cx.strokeStyle = ink; cx.lineWidth = PLOT ? 0.5 * U() : 2; ln(d.u0 - 1.5, -gl, d.u1 + 1.5, -gl);
+  cx.setLineDash(PLOT ? [1.4 * U(), 1 * U()] : [6, 4]); cx.strokeStyle = mute; cx.lineWidth = px; for (const c of d.dash) { path(quad(c)); cx.stroke() } cx.setLineDash([]);
+  for (const c of d.cut) { if (c.open) { cx.strokeStyle = PLOT ? '#000000' : c.open.kind === 'door' ? '#fb923c' : '#38bdf8'; cx.lineWidth = px * 1.4; const m = (c.a + c.b) / 2; ln(m, -c.z0, m, -c.z1); continue } path(quad(c)); cx.fillStyle = PLOT ? (c.m === 'rc' ? '#c9c9c9' : '#ffffff') : c.m === 'rc' ? '#94a3b8' : '#475569'; cx.fill(); drawFill(quad(c), c.m === 'rc' ? 'dots' : 'ansi31', 0.35, PLOT ? '#000000' : c.m === 'rc' ? '#1e293b' : '#cbd5e1'); path(quad(c)); cx.strokeStyle = ink; cx.lineWidth = PLOT ? 0.45 * U() : 1.8; cx.stroke() }
+  for (const n of d.names) { const h = Math.min(0.34, n.w * 0.9 / Math.max(4, n.s.length * 0.62)); if (h * cam.s < 5 && !PLOT) continue; const lv0 = [...P.levels].sort((a, b) => a.elev - b.elev)[0], y = -(lv0.elev + lv0.height * 0.8); cx.font = '700 ' + h * cam.s + 'px Inter, sans-serif'; const w = cx.measureText(n.s).width, [sx, sy] = W2S(n.u, y); cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fillRect(sx - w / 2 - h * cam.s * 0.3, sy - h * cam.s * 0.65, w + h * cam.s * 0.6, h * cam.s * 1.3); text(n.u, y, n.s, h, { al: 'center', b: 1 }) }
+  // levels, in millimetres above or below the ground
+  const lvs = [...P.levels].sort((a, b) => a.elev - b.elev), fs = foundSet(P), tops = d.seen.concat(d.cut).filter(c => c.z1 != null).map(c => c.z1), L = [['GROUND LEVEL', gl], ...lvs.map((l, i) => [lvs.length > 1 ? l.name.toUpperCase() : 'FLOOR LEVEL', l.elev]), ['UNDERSIDE OF ROOF SLAB', lvs.at(-1).elev + lvs.at(-1).height]], topZ = Math.max(...tops); if (topZ > L.at(-1)[1] + 0.3) L.push(['TOP OF ROOF EDGE', topZ]); if (fs.on !== false && d.z0 < gl - 0.35) L.push(['TOP OF FOOTING', gl - fs.depth + fs.fd], ['BOTTOM OF FOOTING', gl - fs.depth]);
+  const X = d.u1 + 2; let last = null; for (const [n, z] of L.sort((a, b) => b[1] - a[1])) { cx.setLineDash(PLOT ? [3 * U(), 1 * U(), 0.6 * U(), 1 * U()] : [12, 4, 2, 4]); cx.strokeStyle = PLOT ? '#777777' : '#7f1d1d'; cx.lineWidth = px; ln(d.u0 - 1.5, -z, X + 0.25, -z); cx.setLineDash([]); const [sx, sy] = W2S(X + 0.4, -z), q = 0.14 * cam.s; cx.strokeStyle = cx.fillStyle = ink; cx.beginPath(); cx.arc(sx, sy, q, 0, PI2); cx.stroke(); for (const k of [0, 2]) { cx.beginPath(); cx.moveTo(sx, sy); cx.arc(sx, sy, q, k * Math.PI / 2, (k + 1) * Math.PI / 2); cx.closePath(); cx.fill() }
+    const sp = PLOT ? 0.3 : Math.max(0.3, 11 / cam.s), y = last != null && last - z < sp ? -(last - sp) : -z; last = -y; text(X + 0.65, y, n + '  ' + mm(z - gl), 0.2, { min: 9.5 }) }
+  const f0 = lvs[0].elev, rf = lvs.at(-1).elev + lvs.at(-1).height, xd = d.u0 - 2.1; if (f0 - gl > 0.05) dim(xd, -gl, xd, -f0, mm(f0 - gl)); dim(xd, -f0, xd, -rf, mm(rf - f0));
+  text(d.u0, -d.z0 + 1.1, viewName().toUpperCase(), 0.5, { b: 1, min: 11 });
+}
+function viewOpening(o, ln, px) { const q = o.o, door = q.kind === 'door', P4 = [[o.a, -o.z0], [o.b, -o.z0], [o.b, -o.z1], [o.a, -o.z1]], w = o.b - o.a, h = o.z1 - o.z0; path(P4); cx.fillStyle = PLOT ? '#ffffff' : door ? '#4a3420' : q.louv ? '#26333f' : '#1d4258'; cx.fill(); const keep = [cx.strokeStyle, cx.lineWidth]; if (!PLOT) cx.strokeStyle = door ? '#d6a06a' : '#7dd3fc'; cx.stroke(); if (w * cam.s < 8) { [cx.strokeStyle, cx.lineWidth] = keep; return }
+  const i = 0.05; path([[o.a + i, -o.z0 - (door ? 0 : i)], [o.b - i, -o.z0 - (door ? 0 : i)], [o.b - i, -o.z1 + i], [o.a + i, -o.z1 + i]]); cx.stroke();
+  if (door) { const n = w > 1.5 ? 2 : 1; cx.setLineDash(PLOT ? [1 * U(), 0.7 * U()] : [4, 3]); for (let k = 0; k < n; k++) { const a = o.a + i + (w - 2 * i) * k / n, b = a + (w - 2 * i) / n, hl = n === 2 ? k === 0 : o.hingeLeft, hx = hl ? a : b, fx = hl ? b : a; cx.beginPath(); cx.moveTo(...W2S(fx, -o.z0)); cx.lineTo(...W2S(hx, -(o.z0 + o.z1) / 2)); cx.lineTo(...W2S(fx, -o.z1 + i)); cx.stroke() } cx.setLineDash([]); if (n === 2) ln((o.a + o.b) / 2, -o.z0, (o.a + o.b) / 2, -o.z1) }
+  else { const n = Math.max(q.louv ? 1 : 2, Math.round(w / 0.61)); for (let k = 1; k < n; k++) { const x = o.a + w * k / n; ln(x, -o.z0, x, -o.z1) } if (q.louv) { const m = Math.max(2, Math.round(h / 0.13)); if (h * cam.s / m > 2.5) for (let k = 1; k < m; k++) ln(o.a + i, -(o.z0 + h * k / m), o.b - i, -(o.z0 + h * k / m)) } }
+  [cx.strokeStyle, cx.lineWidth] = keep }
+// the cut lines on the plan: a bubble and an arrow at each end, as on an architect's drawing
+function drawCutMarks() { for (const q of P.sections) { const L = D(q.b[0] - q.a[0], q.b[1] - q.a[1]) || 1, ux = (q.b[0] - q.a[0]) / L, uy = (q.b[1] - q.a[1]) / L, rr = PLOT ? 3.2 * U() : 11, n = q.name.replace(/^section\s+/i, '').slice(0, 3); cx.strokeStyle = PLOT ? '#000000' : '#f472b6'; cx.lineWidth = PLOT ? 0.3 * U() : 1.3;
+    for (const [p, s] of [[q.a, 1], [q.b, -1]]) { const [sx, sy] = W2S(...p); cx.setLineDash(PLOT ? [3 * U(), 1 * U(), 0.6 * U(), 1 * U()] : [12, 4, 2, 4]); cx.beginPath(); cx.moveTo(sx, sy); const k = Math.min(2.5, L / 2); cx.lineTo(...W2S(p[0] + ux * s * k, p[1] + uy * s * k)); cx.stroke(); cx.setLineDash([]);
+      const bx = sx - ux * s * rr, by = sy - uy * s * rr, [lx, ly] = q.look; cx.beginPath(); cx.moveTo(bx + lx * rr * 1.75, by + ly * rr * 1.75); cx.lineTo(bx - ly * rr * 1.1, by + lx * rr * 1.1); cx.lineTo(bx + ly * rr * 1.1, by - lx * rr * 1.1); cx.closePath(); cx.fillStyle = PLOT ? '#000000' : '#f472b6'; cx.fill(); cx.beginPath(); cx.arc(bx, by, rr, 0, PI2); cx.fillStyle = PLOT ? '#ffffff' : '#0b111c'; cx.fill(); cx.stroke(); cx.fillStyle = PLOT ? '#000000' : '#fbcfe8'; cx.font = '700 ' + rr * 1.05 + 'px Inter, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText(n, bx, by + rr * 0.06) } } }
+function viewProps() { const q = curSec(), d = viewData(); if (!q) return `<h3>${esc(viewName())}</h3><p class="note">This view is drawn from the model, so it follows every change you make on the plan. Use Print & DXF to print it.</p>`;
+  return `<h3>Section</h3><label class="f">Name<input id="vsN" value="${esc(q.name)}"></label><label class="f">How far to see past the cut (m)<input id="vsF" value="${q.far ?? 12}" inputmode="decimal"></label><button class="b" id="vsFlip" style="width:100%;margin-bottom:6px">Look the other way</button><button class="b" id="vsPlan" style="width:100%;margin-bottom:6px">Show the cut on the plan</button><button class="b" id="vsDel" style="width:100%">Delete section</button>
+  <details><summary>About this view</summary><p class="note">This section is drawn from the model, so it follows every change you make on the plan. Walls and concrete the line passes through are hatched; everything behind them is in outline. Levels are in millimetres from the ground.${q.sheet ? ' Its cut line was read from sheet ' + q.sheet + ' of the drawings.' : ''}</p></details>` }
+function bindViewProps() { const q = curSec(); if (!q) return; $('#vsN').onchange = e => edit('Section renamed.', () => q.name = e.target.value.trim() || q.name); $('#vsF').onchange = e => { const v = parseFloat(e.target.value); if (!(v >= 0.5 && v <= 500)) return toast('Please enter a sensible distance'); edit('View depth set.', () => q.far = v) }; $('#vsFlip').onclick = () => edit('Section turned round.', () => { [q.a, q.b] = [q.b, q.a]; q.look = q.look.map(v => -v) }); $('#vsPlan').onclick = () => setView(null); $('#vsDel').onclick = () => { edit(q.name + ' deleted.', () => P.sections = P.sections.filter(x => x !== q)); setView(null) } }
+
 /* ---------------- library: building parts to draw with ---------------- */
 const LIB0 = [
   { c: 'Doors', n: 'Single door', w: 0.9, h: 2.1 }, { c: 'Doors', n: 'Wide door', w: 1.0, h: 2.1 }, { c: 'Doors', n: 'Double door', w: 1.8, h: 2.1 },
@@ -1362,6 +1435,43 @@ function openLibrary() { const mine = libMine(), all = [...mine.map(i => ({ ...i
   if (sel) $('#lbS').onclick = () => { const n = $('#lbN').value.trim() || sel.n, ok = libAdd([{ ...sel, n, from: 'My own' }]); libCat = sel.c; store.set('ks2:current', JSON.stringify(P)); toast(ok ? n + ' added to the library' : 'That part is already in the library'); openLibrary() } }
 document.querySelectorAll('[data-act=lib]').forEach(b => b.onclick = openLibrary);
 
+/* ---------------- the drawing kept with the project ---------------- */
+const IMPORT_V = 4; // raise when the reading of drawings improves: projects read by an older version are offered a rebuild
+const pdfDB = () => new Promise((ok, no) => { const q = indexedDB.open('ks2-drawings', 1); q.onupgradeneeded = () => q.result.createObjectStore('pdf'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error) });
+async function pdfStore(mode, fn) { const db = await pdfDB(); try { return await new Promise((ok, no) => { const t = db.transaction('pdf', mode), q = fn(t.objectStore('pdf')); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error) }) } finally { db.close() } }
+async function keepDrawing(id, file) { try { await pdfStore('readwrite', s => s.put({ name: file.name, buf: file._buf }, id)); return true } catch (e) { console.warn('keep drawing', e); return false } }
+async function keptDrawing(id) { try { const r = await pdfStore('readonly', s => s.get(id)); return r ? { name: r.name, _buf: r.buf, arrayBuffer: async () => r.buf.slice(0) } : null } catch (e) { return null } }
+let underBusy = false;
+async function needUnder() { if (underBusy || !P.src?.under || UNDER.length && UNDER.pid === P.id) return; underBusy = true; const id = P.id; try { const f = await keptDrawing(P.src.key || id); if (!f) { toast('The original drawing is not on this computer. Use Import drawings to load it again'); return } toast('Loading the original drawing…'); const lib = await pdfjs(), pdf = await lib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise; await loadUnder(pdf, P.src.under, P.src.lv, id) } catch (e) { console.warn(e) } finally { underBusy = false; drawPlan() } }
+async function loadUnder(pdf, list, lv, pid) { const u = []; for (const q of list) { try { u.push({ ...q, img: await underImage(pdf, q.sheet, q.box) }) } catch (e) { console.warn(e) } } if (P.id !== pid) return; UNDER = u; UNDER.lv = lv; UNDER.pid = pid }
+// what each imported item was when it came in, so a rebuild can tell it from anything you changed, deleted or added
+const hashOf = o => { let h = 5381; const s = JSON.stringify(o, (k, v) => k === 'id' || k === 'wall' ? undefined : v); for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36) };
+const LISTS = { w: 'walls', o: 'openings', c: 'columns', a: 'pave', d: 'draft', s: 'sections' };
+function spot(k, e, Q) { if (k === 'w') return ['w', (e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2, D(e.x2 - e.x1, e.y2 - e.y1)]; if (k === 'o') { const w = Q.walls.find(w => w.id === e.wall); if (!w) return ['o', 0, 0, 0]; const L = wallLen(w) || 1; return ['o' + e.kind, w.x1 + (w.x2 - w.x1) * e.off / L, w.y1 + (w.y2 - w.y1) * e.off / L, e.w] } if (k === 'c') return ['c', e.x, e.y, 0]; if (k === 's') return ['s' + e.name, 0, 0, 0]; if (k === 'd') return ['d' + (e.s || e.k), e.x ?? e.x1 ?? 0, e.y ?? e.y1 ?? 0, 0]; const xs = e.pts.map(p => p[0]), ys = e.pts.map(p => p[1]); return ['a' + e.kind + (e.ground ? 'g' : ''), (Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2, D(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))] }
+const baseOf = Q => Object.entries(LISTS).flatMap(([k, l]) => Q[l].map(e => [k, e.id, hashOf(e), ...spot(k, e, Q).map(v => typeof v === 'number' ? r3(v) : v)]));
+const nearSpot = (a, b) => a[0] === b[0] && D(a[1] - b[1], a[2] - b[2]) < 0.7 && Math.abs(a[3] - b[3]) < 1;
+async function rebuildFromDrawing(auto) { if (!P.src) return; let f = await keptDrawing(P.src.key || P.id); if (!f) { toast('Choose the drawing once more and it will be kept from then on'); F.again = P.id; return $('#fPdf').click() } rebuildWith(f) }
+async function rebuildWith(file) {
+  const pid = P.id; $('#mcard').innerHTML = `<h2>Rebuilding from the drawing</h2><p class="note">${esc(file.name)}</p><p id="impM">Opening the drawing…</p><div style="height:8px;background:#1e293b;border-radius:4px;overflow:hidden"><div id="impP" style="height:100%;width:2%;background:#38bdf8;transition:width .2s"></div></div><p></p><button class="b" id="mClose" style="width:100%">Cancel</button>`; $('#modal').classList.add('on'); let stop = false; $('#mClose').onclick = () => { stop = true; closeModal() };
+  try { const lib = await pdfjs(), pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, R = await readSet(pdf, lib.OPS, (m, f) => importBar(m, f)); if (stop || P.id !== pid) return;
+    const src = P.src, all = R.plans.flatMap(s => (s.buildings || []).map(b => ({ s, b }))), chosen = all.filter(x => src.chosen.includes(x.s.n + '|' + x.b.name)), use = chosen.length ? chosen : all.filter(x => !x.s.site); if (!use.length) throw new Error('no buildings were found in it');
+    const o = { ...src.o, areas: (R.areas || []).filter(a => !(src.o.noAreas || []).includes(a.name)), fused: R.fused }, B = toProject(use, { areas: o.areas, fused: o.fused }), live = P; let N; P = norm({ ...newProject(live.name), id: live.id, levels: JSON.parse(JSON.stringify(live.levels)), lib: live.lib, found: { ...(live.found || {}) } }); try { fillFrom(B, src.lv, o, file.name); N = P } finally { P = live }
+    let kept = 0, gone = 0; const lost = []; edit('Rebuilt from the drawing.', () => { const base = new Map(src.base.map(b => [b[0] + b[1], b])), swap = new Map(), at = new Map(Object.entries(LISTS).flatMap(([k, l]) => N[l].map(e => [e, spot(k, e, N)]))), rows = []; // places taken first: matching gives the new items their old ids
+      // where the kept doors and windows stood, before their walls are replaced
+      const stood = new Map(P.openings.map(e => [e.id, spot('o', e, P)]));
+      for (const [k, l] of Object.entries(LISTS)) { const now = new Map(P[l].map(e => [e.id, e])), mine = P[l].filter(e => { const b = base.get(k + e.id); return !b || b[2] !== hashOf(e) }), block = []; kept += mine.length; for (const b of src.base) if (b[0] === k) { const e = now.get(b[1]); if (!e) { block.push(b.slice(3)); gone++ } else if (mine.includes(e)) block.push(b.slice(3)) }
+        const old = src.base.filter(b => b[0] === k && now.has(b[1]) && !mine.includes(now.get(b[1]))), fresh = []; for (const e of N[l]) { const sp = at.get(e), i = old.findIndex(b => nearSpot(b.slice(3), sp)), row = id => rows.push([k, id, hashOf(e), ...sp.map(v => typeof v === 'number' ? r3(v) : v)]); if (block.some(b => nearSpot(b, sp))) { if (k === 'w') { const b = src.base.find(b => b[0] === 'w' && nearSpot(b.slice(3), sp)); if (b) swap.set(e.id, b[1]) } row(src.base.find(b => b[0] === k && nearSpot(b.slice(3), sp) && !old.includes(b))?.[1] || e.id); continue } if (i >= 0) { swap.set(e.id, old[i][1]); e.id = old[i][1]; old.splice(i, 1) } row(e.id); fresh.push(e) }
+        P[l] = [...fresh, ...mine] }
+      for (const e of P.openings) if (swap.has(e.wall)) e.wall = swap.get(e.wall);
+      P.openings = P.openings.filter(e => { const w = P.walls.find(w => w.id === e.wall); if (w) { const q = stood.get(e.id); if (q && base.get('o' + e.id)?.[2] !== hashOf(e) && q[3]) { const L = wallLen(w) || 1, t = ((q[1] - w.x1) * (w.x2 - w.x1) + (q[2] - w.y1) * (w.y2 - w.y1)) / L; if (t > 0 && t < L) e.off = r3(t) } return true } lost.push(e); return false });
+      if (N.layers.some(l => l.id === 'rooms') && !P.layers.some(l => l.id === 'rooms')) P.layers.push(N.layers.find(l => l.id === 'rooms')); P.lib = N.lib || P.lib; P.settings.roofSlab = N.settings.roofSlab;
+      P.src = { ...src, v: IMPORT_V, under: B.under, base: rows } });
+    await keepDrawing(src.key || pid, file); UNDER = []; if (F.under) needUnder(); closeModal(); syncShow(); renderSide(); fitPlan(); toast('Rebuilt from the drawing.' + (kept ? ' ' + kept + ' thing' + (kept > 1 ? 's' : '') + ' you changed or added ' + (kept > 1 ? 'were' : 'was') + ' kept.' : '') + (lost.length ? ' ' + lost.length + ' opening' + (lost.length > 1 ? 's' : '') + ' had no wall to go on and were removed.' : '')); log('Press Ctrl+Z to go back to how it was before the rebuild.');
+  } catch (e) { console.error(e); if (!stop) { $('#mcard').innerHTML = `<h2>Rebuild</h2><p>That did not work: ${esc(e.message || e)}</p><p class="note">Your project has not been changed.</p><button class="b" id="mClose" style="width:100%">Close</button>`; $('#mClose').onclick = closeModal } } }
+// offered once when a project was read by an older version
+async function offerRebuild() { if (!P.src || P.src.v >= IMPORT_V || P.src.asked === IMPORT_V || !(await keptDrawing(P.src.key || P.id))) return; P.src.asked = IMPORT_V; store.set('ks2:current', JSON.stringify(P)); if ($('#modal').classList.contains('on')) return;
+  $('#mcard').innerHTML = `<h2>KEYSTONE reads drawings better</h2><p>${esc(P.name)} was built from a drawing with an older version. Rebuild it from the copy kept on this computer?</p><p class="note">Anything you changed or added yourself is kept, and Ctrl+Z undoes it.</p><div class="g2"><button class="b" id="mClose">Not now</button><button class="b p" id="rbGo">Rebuild</button></div>`; $('#modal').classList.add('on'); $('#mClose').onclick = closeModal; $('#rbGo').onclick = () => rebuildFromDrawing() }
+
 /* ---------------- import a PDF drawing set: build the building from it ---------------- */
 let UNDER = []; F.under = true;
 let pdfLib = null;
@@ -1389,7 +1499,7 @@ async function importPDF(file) {
   $('#modal').classList.add('on'); let stop = false; $('#mClose').onclick = () => { stop = true; closeModal() };
   let pdf, R;
   try {
-    const lib = await pdfjs(); pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    file._buf = await file.arrayBuffer(); const lib = await pdfjs(); pdf = await lib.getDocument({ data: new Uint8Array(file._buf.slice(0)) }).promise;
     R = await readSet(pdf, lib.OPS, (m, f) => importBar(m, f));
   } catch (e) { console.error(e); if (!stop) { $('#mcard').innerHTML = `<h2>Import drawings</h2><p>That PDF could not be read: ${esc(e.message || e)}</p><p class="note">Drawings exported from AutoCAD or Revit as PDF work best. Scanned drawings (pictures of paper) have no lines to read.</p><button class="b" id="mClose" style="width:100%">Close</button>`; $('#mClose').onclick = closeModal } return }
   if (stop) return;
@@ -1418,7 +1528,7 @@ function showImport(file, pdf, R) {
     ${R.fused?.roof ? `<label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impR" checked style="width:auto">Use the roof from the roof plan</label>` : ''}
     ${R.fused?.report?.length ? `<details open><summary>What the other sheets added</summary><ul class="note" style="margin:6px 0 0;padding-left:18px">${R.fused.report.map(q => `<li>${esc(q.t)}${q.sheets.length ? ' (sheet' + (q.sheets.length > 1 ? 's ' : ' ') + q.sheets.join(', ') + ')' : ''}</li>`).join('')}</ul></details>` : ''}
     <label class="f">Put it in<select id="impTo"><option value="new">A new project</option><option value="here">This storey of this project</option></select></label>
-    <label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impU" checked style="width:auto">Show the drawings faintly under the walls</label>
+    <label class="f" style="display:flex;gap:8px;align-items:center;text-transform:none"><input type="checkbox" id="impU" style="width:auto">Show the drawings faintly under the walls</label>
     <button class="b p" id="impGo" style="width:100%">Build it</button><p></p>`}<button class="b" id="mClose" style="width:100%">Close</button>`;
   $('#mClose').onclick = closeModal;
   document.querySelectorAll('#mcard [data-i]').forEach(c => c.onchange = () => list[+c.dataset.i].on = c.checked);
@@ -1428,7 +1538,7 @@ function showImport(file, pdf, R) {
     const H = parseFloat($('#impH').value), G = parseFloat($('#impG').value); if (!(H >= 1.5 && H <= 20)) return toast('Please enter a sensible wall height'); if (!(G >= 0 && G <= 5)) return toast('Please enter a sensible floor height above ground');
     const btn = $('#impGo'); btn.disabled = true; btn.textContent = 'Building…';
     const areas = (R.areas || []).filter((_, i) => document.querySelector(`#mcard [data-ar="${i}"]`)?.checked);
-    try { await buildFromImport(file, pdf, chosen, { H, G, areas, fused: R.fused, roof: $('#impR') ? $('#impR').checked : false, to: $('#impTo').value, under: $('#impU').checked }) } catch (e) { console.error(e); toast('Could not build it: ' + (e.message || e)); btn.disabled = false; btn.textContent = 'Build it'; return }
+    try { await buildFromImport(file, pdf, chosen, { H, G, areas, noAreas: (R.areas || []).filter(a => !areas.includes(a)).map(a => a.name), fused: R.fused, roof: $('#impR') ? $('#impR').checked : false, to: $('#impTo').value, under: $('#impU').checked }) } catch (e) { console.error(e); toast('Could not build it: ' + (e.message || e)); btn.disabled = false; btn.textContent = 'Build it'; return }
     closeModal();
   };
 }
@@ -1437,46 +1547,50 @@ function trimUnderBeams(lv, H) { const bs = P.pave.filter(a => a.lv === lv && a.
   for (const w of P.walls) { if (w.lv !== lv || w.h) continue; const L = wallLen(w); if (L < 0.1) continue; const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, iv = []; let low = 0;
     for (const b of bs) { const [p, q] = b.pts, bl = D(q[0] - p[0], q[1] - p[1]); if (bl < 0.1 || Math.abs((q[0] - p[0]) / bl * uy - (q[1] - p[1]) / bl * ux) > 0.02) continue; if (Math.abs(-(p[0] - w.x1) * uy + (p[1] - w.y1) * ux) > b.w / 2 + 0.12) continue; const s = (p[0] - w.x1) * ux + (p[1] - w.y1) * uy, e = (q[0] - w.x1) * ux + (q[1] - w.y1) * uy; iv.push([Math.max(0, Math.min(s, e) - 0.25), Math.min(L, Math.max(s, e) + 0.25), b.d - b.over]) }
     iv.sort((a, b) => a[0] - b[0]); let c = 0, e = 0, drop = 9; for (const [a, b, d] of iv) if (b > e) { c += b - Math.max(a, e); e = b; drop = Math.min(drop, d) } if (c > 0.97 * L && drop < 1) w.h = r3(H - drop) } }
+function fillFrom(B, lv, o, from) {
+  const name = String(from || '').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
+  const ids = {};
+  for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv, x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t, ...(w.foot != null ? { foot: w.foot } : {}) }) }
+  for (const q of B.openings) if (ids[q.wall]) P.openings.push({ ...q, id: uid('O'), wall: ids[q.wall] });
+  for (const c of B.columns || []) P.columns.push({ id: uid('C'), lv, x: c.x, y: c.y, s: c.s });
+  const pv = q => P.pave.push({ id: uid('A'), lv, ...q }), sT = B.roof?.t || 0.15;
+  if (o.roof) for (const b of B.beams || []) pv({ kind: 'beam', name: b.mark, pts: [b.p.map(r3), b.q.map(r3)], w: b.w, d: b.d, top: r3(o.H + sT), over: sT });
+  for (const g of B.gbeams || []) pv({ kind: 'beam', ground: true, name: 'Ground beam', pts: [g.p.map(r3), g.q.map(r3)], w: g.w, d: g.d, top: r3(-o.G - (B.found?.depth ?? 0.9) + g.d) });
+  for (const r of B.ramps || []) pv({ kind: 'ramp', name: r.entrance ? 'Entrance ramp' : 'Ramp', pts: r.pts, w: r.w, low: -o.G, high: r.entrance ? 0 : r3(-o.G + Math.min(B.corridor ?? o.G, o.G)), t: 0.15 });
+  for (const q of B.erails || []) pv({ kind: 'rail', name: 'Entrance handrail', pts: q, base: 0, h: 0.9 });
+  if (o.roof) trimUnderBeams(lv, o.H);
+  learnLib(B, o.fused, name);
+  if (B.roof && o.roof) { pv({ kind: 'roof', name: 'Roof slab', pts: B.roof.pts, hole: B.roof.hole || undefined, base: o.H, t: B.roof.t || 0.15, up: B.roof.up || 0 }); P.settings.roofSlab = false }
+  for (const f of B.foyers || []) pv({ kind: 'paving', name: f.name.charAt(0) + f.name.slice(1).toLowerCase(), pts: [[f.x0, f.z0], [f.x1, f.z0], [f.x1, f.z1], [f.x0, f.z1]].map(p => p.map(r3)), top: 0, t: P.settings.slabT || 0.15 });
+  for (const A of B.areas || []) { const low = -o.G, rise = Math.min(B.corridor ?? A.rise, o.G), high = r3(low + rise);
+    for (const q of A.rails || []) pv({ kind: 'rail', name: 'Handrail', pts: q, base: high, h: 0.9 });
+    P.pave.push({ id: uid('A'), lv, kind: 'paving', name: A.name.charAt(0) + A.name.slice(1).toLowerCase(), pts: A.pts, top: r3(low), t: A.t });
+    if (A.walk) P.pave.push({ id: uid('A'), lv, kind: 'paving', name: 'Walkway', pts: A.walk.pts, hole: A.walk.hole, top: high, t: A.t });
+    for (const q of A.strips || []) pv({ kind: 'paving', name: 'Covered way', pts: q, top: high, t: A.t });
+    for (const r of A.ramps) P.pave.push({ id: uid('A'), lv, kind: 'ramp', pts: r.pts, w: r.w, low: r3(low), high, t: A.t }) }
+  if (B.labels.some(l => l.room) && !P.layers.some(l => l.id === 'rooms')) P.layers.push({ id: 'rooms', name: 'Room names', color: '#cbd5e1', on: true, lock: false });
+  for (const l of B.labels) P.draft.push({ id: uid('D'), lv, layer: l.room ? 'rooms' : 'anno', k: 'text', x: l.x, y: l.y, s: l.s, h: l.h || 0.6, rot: 0 });
+  for (const c of B.cuts || []) { const a = c.vert ? [c.v, c.a] : [c.a, c.v], b = c.vert ? [c.v, c.b] : [c.b, c.v], fw = (b[0] - a[0]) * -c.look[1] + (b[1] - a[1]) * c.look[0] > 0; P.sections.push({ id: uid('S'), name: c.name, a: (fw ? a : b).map(r3), b: (fw ? b : a).map(r3), look: c.look, far: 12, sheet: c.from || c.sheet }) }
+}
 async function buildFromImport(file, pdf, chosen, o) {
   const B = toProject(chosen, { areas: o.areas, fused: o.fused }), F0 = B.found || {}, FS = { ...(F0.fw ? { fw: F0.fw } : {}), ...(F0.fd ? { fd: F0.fd, pd: F0.pd } : {}), ...(F0.pw ? { pw: F0.pw } : {}), ...(F0.depth ? { depth: F0.depth } : {}) }, name = file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
-  const fill = (lv) => {
-    const ids = {};
-    for (const w of B.walls) { const ty = w.t < 0.16 ? 'b100' : nearType(w.t), id = uid('W'); ids[w.id] = id; P.walls.push({ id, lv, x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: ty, t: w.t, ...(w.foot != null ? { foot: w.foot } : {}) }) }
-    for (const q of B.openings) if (ids[q.wall]) P.openings.push({ ...q, id: uid('O'), wall: ids[q.wall] });
-    for (const c of B.columns || []) P.columns.push({ id: uid('C'), lv, x: c.x, y: c.y, s: c.s });
-    const pv = q => P.pave.push({ id: uid('A'), lv, ...q }), sT = B.roof?.t || 0.15;
-    if (o.roof) for (const b of B.beams || []) pv({ kind: 'beam', name: b.mark, pts: [b.p.map(r3), b.q.map(r3)], w: b.w, d: b.d, top: r3(o.H + sT), over: sT });
-    for (const g of B.gbeams || []) pv({ kind: 'beam', ground: true, name: 'Ground beam', pts: [g.p.map(r3), g.q.map(r3)], w: g.w, d: g.d, top: r3(-o.G - (B.found?.depth ?? 0.9) + g.d) });
-    for (const r of B.ramps || []) pv({ kind: 'ramp', name: r.entrance ? 'Entrance ramp' : 'Ramp', pts: r.pts, w: r.w, low: -o.G, high: r.entrance ? 0 : r3(-o.G + Math.min(B.corridor ?? o.G, o.G)), t: 0.15 });
-    for (const q of B.erails || []) pv({ kind: 'rail', name: 'Entrance handrail', pts: q, base: 0, h: 0.9 });
-    if (o.roof) trimUnderBeams(lv, o.H);
-    learnLib(B, o.fused, name);
-    if (B.roof && o.roof) { pv({ kind: 'roof', name: 'Roof slab', pts: B.roof.pts, hole: B.roof.hole || undefined, base: o.H, t: B.roof.t || 0.15, up: B.roof.up || 0 }); P.settings.roofSlab = false }
-    for (const f of B.foyers || []) pv({ kind: 'paving', name: f.name.charAt(0) + f.name.slice(1).toLowerCase(), pts: [[f.x0, f.z0], [f.x1, f.z0], [f.x1, f.z1], [f.x0, f.z1]].map(p => p.map(r3)), top: 0, t: P.settings.slabT || 0.15 });
-    for (const A of B.areas || []) { const low = -o.G, rise = Math.min(B.corridor ?? A.rise, o.G), high = r3(low + rise);
-      for (const q of A.rails || []) pv({ kind: 'rail', name: 'Handrail', pts: q, base: high, h: 0.9 });
-      P.pave.push({ id: uid('A'), lv, kind: 'paving', name: A.name.charAt(0) + A.name.slice(1).toLowerCase(), pts: A.pts, top: r3(low), t: A.t });
-      if (A.walk) P.pave.push({ id: uid('A'), lv, kind: 'paving', name: 'Walkway', pts: A.walk.pts, hole: A.walk.hole, top: high, t: A.t });
-      for (const q of A.strips || []) pv({ kind: 'paving', name: 'Covered way', pts: q, top: high, t: A.t });
-      for (const r of A.ramps) P.pave.push({ id: uid('A'), lv, kind: 'ramp', pts: r.pts, w: r.w, low: r3(low), high, t: A.t }) }
-    for (const l of B.labels) P.draft.push({ id: uid('D'), lv, layer: 'anno', k: 'text', x: l.x, y: l.y, s: l.s, h: 0.8, rot: 0 });
-  };
-  if (o.to === 'new') { cloudSave(); P = norm(newProject(name || 'Imported drawings')); cur = P.levels[0].id; S = []; undoS = []; redoS = []; fitted = false;
-    P.levels[0].height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fill(cur); P.updated = Date.now(); changed() }
-  else edit('Drawings imported.', () => { const lv = level(P, cur); lv.height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fill(cur) });
-  UNDER = [];
-  if (o.under) for (const u of B.under) { try { UNDER.push({ ...u, img: await underImage(pdf, u.sheet, u.box) }) } catch (e) { console.warn(e) } }
-  UNDER.lv = cur; F.under = o.under;
+  if (o.to === 'new') { cloudSave(); P = norm(newProject(name || 'Imported drawings')); cur = P.levels[0].id; F.view = null; F.found = false; S = []; undoS = []; redoS = []; fitted = false;
+    P.levels[0].height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fillFrom(B, cur, o, file.name); P.updated = Date.now(); changed() }
+  else edit('Drawings imported.', () => { const lv = level(P, cur); lv.height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fillFrom(B, cur, o, file.name) });
+  // keep the drawing and how it was read, so it never has to be chosen again
+  if (o.to === 'new') { const { H, G, roof } = o; P.src = { v: IMPORT_V, file: file.name, key: P.id, lv: cur, chosen: chosen.map(x => x.s.n + '|' + x.b.name), o: { H, G, roof, noAreas: o.noAreas || [] }, under: B.under, base: baseOf(P) }; if (!await keepDrawing(P.id, file)) toast('The drawing could not be kept on this device, so it will have to be chosen again for a rebuild'); P.defaults.show = { dims: false, beams: false, under: !!o.under }; store.set('ks2:current', JSON.stringify(P)); cloudSave() }
+  UNDER = []; if (o.under) await loadUnder(pdf, B.under, cur, P.id); syncShow(); renderSide();
   fitPlan(); renderProps();
   const n = B.openings.filter(q => q.kind === 'door').length, nr = (B.areas || []).reduce((t, A) => t + A.ramps.length, 0);
   toast(chosen.length + ' building' + (chosen.length > 1 ? 's' : '') + ' built: ' + B.walls.length + ' walls, ' + n + ' doors, ' + (B.openings.length - n) + ' windows' + (B.columns?.length ? ', ' + B.columns.length + ' columns' : '') + ((B.areas || []).length ? ', ' + B.areas.length + ' open area' + (nr ? ' with ' + nr + ' ramps' : '') : ''));
   log('Built from ' + file.name + '. Check the walls against the faint drawing underneath and fix anything it missed with the drawing tools.');
 }
 document.querySelectorAll('[data-act=imp]').forEach(b => b.onclick = () => $('#fPdf').click());
-$('#fPdf').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPDF(f) };
+$('#fPdf').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (!f) { F.again = null; return } if (F.again && F.again === P.id) { F.again = null; f.arrayBuffer().then(b => rebuildWith({ name: f.name, _buf: b, arrayBuffer: async () => b.slice(0) })) } else importPDF(f) };
 
 /* ---------------- start ---------------- */
 
 /* ---------------- start ---------------- */
-window.KS2 = { get mem() { return R && { ...R.info.memory, prog: R.info.programs.length, lost: R.getContext().isContextLost() } }, get P() { return P }, get g3() { return { ground: ground.visible, n: grp.children.length } }, get S() { return S }, set S(v) { S = v; afterSelect() }, toScreen: (x, y) => { const r = cv.getBoundingClientRect(), [a, b] = W2S(x, y); return [a + r.left, b + r.top] }, writeIFC: () => writeIFC(P), command, setTool, quantities: () => quantities(P), fitPlan };
+window.KS2 = { setView, get F() { return F }, rebuild: () => rebuildFromDrawing(), get mem() { return R && { ...R.info.memory, prog: R.info.programs.length, lost: R.getContext().isContextLost() } }, get P() { return P }, get g3() { return { ground: ground.visible, n: grp.children.length } }, get S() { return S }, set S(v) { S = v; afterSelect() }, toScreen: (x, y) => { const r = cv.getBoundingClientRect(), [a, b] = W2S(x, y); return [a + r.left, b + r.top] }, writeIFC: () => writeIFC(P), command, setTool, quantities: () => quantities(P), fitPlan };
 $('#pname').value = P.name; renderSide(); renderProps(); setTool('select'); requestAnimationFrame(() => { sizePlan(); fitPlan(); size3(); build3D() });
+syncShow(); setTimeout(offerRebuild, 1200);
