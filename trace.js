@@ -33,14 +33,14 @@ export async function extract(page, OPS) {
         else if (o === OPS.rectangle) { const rx = args[j++], ry = args[j++], w = args[j++], h = args[j++];
           const p = [[rx, ry], [rx + w, ry], [rx + w, ry + h], [rx, ry + h]].map(q => ap(M, q[0], q[1]));
           for (let q = 0; q < 4; q++) path.push([p[q], p[(q + 1) % 4]]); x = sx = rx; y = sy = ry }
-        else if (o === OPS.curveTo) { const e = ap(M, args[j + 4], args[j + 5]); curves.push([ap(M, x, y), e, ap(M, args[j], args[j + 1])]); x = args[j + 4]; y = args[j + 5]; j += 6 }
-        else if (o === OPS.curveTo2 || o === OPS.curveTo3) { const e = ap(M, args[j + 2], args[j + 3]); curves.push([ap(M, x, y), e, e]); x = args[j + 2]; y = args[j + 3]; j += 4 }
+        else if (o === OPS.curveTo) { const e = ap(M, args[j + 4], args[j + 5]); curves.push([ap(M, x, y), e, ap(M, args[j], args[j + 1]), ap(M, args[j + 2], args[j + 3])]); x = args[j + 4]; y = args[j + 5]; j += 6 }
+        else if (o === OPS.curveTo2 || o === OPS.curveTo3) { const e = ap(M, args[j + 2], args[j + 3]); curves.push([ap(M, x, y), e, o === OPS.curveTo2 ? ap(M, x, y) : ap(M, args[j], args[j + 1]), o === OPS.curveTo2 ? ap(M, args[j], args[j + 1]) : e]); x = args[j + 2]; y = args[j + 3]; j += 4 }
         else if (o === OPS.closePath) { if (x !== sx || y !== sy) path.push([ap(M, x, y), ap(M, sx, sy)]); x = sx; y = sy }
       }
     }
     else if (S[fn]) { const w = lw * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) * Math.abs(VT[0] || VT[1]);
       for (const s of path) segs.push({ x0: s[0][0], y0: s[0][1], x1: s[1][0], y1: s[1][1], w: Math.round(w * 100) / 100, c: col });
-      for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]), a: c[0], b: c[1] });
+      for (const c of curves) arcs.push({ x: (c[0][0] + c[1][0]) / 2, y: (c[0][1] + c[1][1]) / 2, r: Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]), a: c[0], b: c[1], q: [c[2], c[3]] });
       path = []; curves = [] }
     else if (F[fn]) { if (fn !== OPS.endPath && path.length >= 3 && path.length <= 400) { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const g of path) for (const q of g) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]) } fills.push({ x0, y0, x1, y1, c: fcol, n: path.length, ...(path.length <= 80 ? { p: path.map(g => [g[0], g[1]]) } : {}), ...(path.length >= 8 && path.length <= 400 && path.some((g, i) => i && Math.hypot(g[0][0] - path[i - 1][1][0], g[0][1] - path[i - 1][1][1]) > 0.01) ? { sub: path.reduce((o, g, i) => { if (!i || Math.hypot(g[0][0] - path[i - 1][1][0], g[0][1] - path[i - 1][1][1]) > 0.01) o.push([]); o[o.length - 1].push(g[0]); return o }, []) } : {}) }) } path = []; curves = [] }
   }
@@ -267,4 +267,11 @@ function smoothEdges(keep, nx, nz, X0, Z0, cell, walls) {
     return c.map((p, i) => { const a = E[(i + c.length - 1) % c.length], b = E[i], D = a.ux * b.uz - a.uz * b.ux; if (Math.abs(D) < 0.05) return p; const t = ((b.x - a.x) * b.uz - (b.z - a.z) * b.ux) / D, q = [a.x + a.ux * t, a.z + a.uz * t]; return Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.35 ? q : p }) }).filter(Boolean);
   const area = l => l.reduce((s, [x, z], i) => { const n = l[(i + 1) % l.length]; return s + x * n[1] - n[0] * z }, 0) / 2, sgn = Math.sign(clean.reduce((m, l) => Math.abs(area(l)) > Math.abs(m) ? area(l) : m, 0)), inP = (p, l) => { let c = false; for (let i = 0, j = l.length - 1; i < l.length; j = i++) if (l[i][1] > p[1] !== l[j][1] > p[1] && p[0] < (l[j][0] - l[i][0]) * (p[1] - l[i][1]) / (l[j][1] - l[i][1]) + l[i][0]) c = !c; return c };
   const outs = clean.filter(l => Math.sign(area(l)) === sgn && Math.abs(area(l)) > 0.05).map(l => ({ pts: l, holes: [] })); for (const l of clean) if (Math.sign(area(l)) === -sgn && Math.abs(area(l)) > 0.05) outs.find(o => inP(l[0], o.pts))?.holes.push(l); return outs;
+}
+
+// small curves as short straight strokes, so that shapes drawn with real curves read the same as shapes drawn with many little lines
+export function curveStrokes(arcs, mpu, most = 0.7) {
+  const out = []; for (const c of arcs || []) { if (!c.q || c.r * mpu > most) continue; const P = [c.a, c.q[0], c.q[1], c.b], L = (Math.hypot(P[1][0] - P[0][0], P[1][1] - P[0][1]) + Math.hypot(P[2][0] - P[1][0], P[2][1] - P[1][1]) + Math.hypot(P[3][0] - P[2][0], P[3][1] - P[2][1])) * mpu, n = Math.max(2, Math.min(24, Math.ceil(L / 0.045))); let p = P[0];
+    for (let i = 1; i <= n; i++) { const t = i / n, u = 1 - t, q = [0, 1].map(k => u * u * u * P[0][k] + 3 * u * u * t * P[1][k] + 3 * u * t * t * P[2][k] + t * t * t * P[3][k]); out.push({ x0: p[0], y0: p[1], x1: q[0], y1: q[1], w: 0, c: '#000000', curve: 1 }); p = q } }
+  return out;
 }

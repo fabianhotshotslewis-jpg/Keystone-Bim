@@ -148,7 +148,8 @@ summary{cursor:pointer;font-weight:600;font-size:12px}
 .card{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:16px;width:min(460px,100%);max-height:85vh;overflow:auto}
 .card h3.mh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:14px 0 6px}
 .card h2{margin:0 0 10px;font-size:16px}
-.plist button{display:flex;justify-content:space-between;width:100%;text-align:left;margin-bottom:6px}
+.prow{display:flex;gap:6px;align-items:stretch;margin-bottom:6px}.prow .b{margin:0;flex:none}.prow [data-id]{flex:1;min-width:0}.prow .ask{flex:1;align-self:center}.prow em{font-style:normal;color:#94a3b8}.prow .del{color:#fecaca;border-color:#b91c1c}
+.plist [data-id]{display:flex;justify-content:space-between;width:100%;text-align:left}
 @media(max-width:900px){#hTip{display:none}
  body{overflow:auto;height:auto}
  .work{display:flex;flex-direction:column}.fold{display:none}.work.noL .side,.work.noR .props,.work.noL:has(.stage.v3d) .rail{visibility:visible;padding:10px;overflow:auto}
