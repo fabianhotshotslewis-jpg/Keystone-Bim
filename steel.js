@@ -41,11 +41,12 @@ export const TYPICAL = { col: '4 × 16', colLink: '10 @ 200', pad: '12 @ 200', s
 export const STEEL_ROWS = [['col', 'Column bars'], ['colLink', 'Column links'], ['colTight', 'Links in the bottom third'], ['pad', 'Column bases, both ways'], ['stiff', 'Stiffener bars'], ['stiffL', 'L-shaped stiffener bars'], ['stiffLink', 'Stiffener links'], ['stiffPad', 'Stiffener bases, both ways'], ['strip', 'Wall footing, along it'], ['stripT', 'Wall footing, across it'], ['wallV', 'Block walls, upright'], ['wallH', 'Block walls, level'], ['gb', 'Ground beam bars'], ['gbLink', 'Ground beam links'], ['lintel', 'Lintel bars'], ['lintelLink', 'Lintel links'], ['beam', 'Other roof beam bars'], ['beamLink', 'Other roof beam links'], ['roof', 'Roof slab bottom, both ways'], ['roofTop', 'Roof slab top, over beams']];
 
 const memo = { k: null, v: null };
-export function barsOf(P) {
-  const Q = P.steel; if (!Q) return null; const key = JSON.stringify([Q, P.walls, P.openings, P.columns, P.pave, P.levels, P.found, P.settings]); if (memo.k === key) return memo.v;
+export function barsOf(P) { const Q = P.steel; if (!Q) return null; const key = JSON.stringify([Q, P.walls, P.openings, P.columns, P.pave, P.levels, P.found, P.settings]); if (memo.k !== key) { memo.v = calcBars(P); memo.k = key } return memo.v }
+export function calcBars(P) {
+  const Q = P.steel;
   const C = { ...COVER, ...(Q.cover || {}) }, rows = new Map(), segs = [], sp = k => barSpec(Q[k]);
   // one bar: a run of points; counted under its member and use
-  const bar = (g, use, d, pts, extra = 0) => { let L = extra; for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i]; L += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); segs.push([a[0], a[1], a[2], b[0], b[1], b[2], d, g]) } const k = g + '|' + use + '|' + d, r = rows.get(k) || rows.set(k, { g, use, d, n: 0, len: 0 }).get(k); r.n++; r.len += L };
+  const bar = (g, use, d, pts, extra = 0) => { let L = extra; for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i]; L += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); segs.push([a[0], a[1], a[2], b[0], b[1], b[2], d, g, use]) } const k = g + '|' + use + '|' + d, r = rows.get(k) || rows.set(k, { g, use, d, n: 0, len: 0 }).get(k); r.n++; r.len += L };
   const steps = (a, b, s) => { const L = b - a; if (L < 0) return []; const n = Math.max(1, Math.ceil(L / s - 1e-6)); return Array.from({ length: n + 1 }, (_, i) => a + L * i / n) };
   // a cage along a line from A to B (x, z), centre of the section at height y0..y1 and width w
   const cage = (g, A, B, w, y0, y1, main, link, c) => { const L = Math.hypot(B[0] - A[0], B[1] - A[1]); if (L < 0.15 || y1 - y0 < 2 * c + 0.02) return; const ux = (B[0] - A[0]) / L, uz = (B[1] - A[1]) / L, nx = -uz, nz = ux, ld = (link?.d || 0) / 1000, at = (s, o, y) => [A[0] + ux * s + nx * o, y, A[1] + uz * s + nz * o];
@@ -85,5 +86,5 @@ export function barsOf(P) {
   let mesh = 0; if (Q.mesh) { const gl = foundSet(P).gl, lv = lvs[0], M = polys(slabFor(P, lv.id)).map(r => ({ r, y: lv.elev - sT * 0.4 })); for (const a of P.pave || []) if (a.kind === 'paving' && a.top > gl + 0.05) M.push({ r: a.hole ? [a.pts, a.hole] : [a.pts], y: (level(P, a.lv)?.elev || 0) + a.top - (a.t || 0.15) * 0.4 });
     const A = r => Math.abs(r.reduce((s, [x, y], i) => { const [x2, y2] = r[(i + 1) % r.length]; return s + x * y2 - x2 * y }, 0)) / 2; for (const q of M) { mesh += A(q.r[0]) - q.r.slice(1).reduce((s, h) => s + A(h), 0); fill(q.r, 0.2, 0.04, (dir, v, a, b) => segs.push([...pt(dir, v, a, q.y), ...pt(dir, v, b, q.y), 6, 'Floor mesh'])) } }
   const R = [...rows.values()].map(r => ({ ...r, len: r3(r.len), kg: r.len * r.d * r.d / 162 })), size = {}; for (const r of R) { const z = size[r.d] ||= { len: 0, kg: 0 }; z.len += r.len; z.kg += r.kg }
-  memo.k = key; return memo.v = { segs, rows: R, size, kg: R.reduce((s, r) => s + r.kg, 0), mesh: r3(mesh) };
+  return { segs, rows: R, size, kg: R.reduce((s, r) => s + r.kg, 0), mesh: r3(mesh) };
 }
