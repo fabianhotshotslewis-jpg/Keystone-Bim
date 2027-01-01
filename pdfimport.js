@@ -292,7 +292,7 @@ function settleDoors(walls, all, tags, raw) {
   const taken = new Map();
   for (const l of leaves) { let b = null; for (const { w, o } of doorsOf()) { const q = sit(w, l); if (!q || q.off > 0.3) continue; const lap = Math.min(q.at + l.w / 2, o.off + o.w / 2) - Math.max(q.at - l.w / 2, o.off - o.w / 2); if (lap > l.w * 0.5 && (!b || lap > b.lap)) b = { lap, w, o, at: q.at } } if (b) { l.o = b.o; l.w0 = b.w; l.at = b.at; (taken.get(b.o) || taken.set(b.o, []).get(b.o)).push(l) } }
   for (const [o, ls] of taken) if (ls.length === 1) { const l = ls[0]; if (o.w > l.w + 0.22 && !(o.w > 1.5 && o.w < l.w * 2.3)) { o.w = l.w + 0.04; o.off = l.at; delete o.two } if (o.w < 1.5) turn(l.w0, o, l) }
-  globalThis.DBG?.push(...leaves);
+  
   // doors nobody found
   const free = l => { const t = tags.filter(t => t.k === 'D').map(t => ({ t, d: Math.hypot(t.x - l.m.x, t.z - l.m.z) })).sort((p, q) => p.d - q.d)[0]; return t && t.d < 1.4 ? t.t : null };
   const cross = (P, n, reach, t) => { let b = null; for (const w of walls) { const u = U(w), den = n.x * u.y - n.z * u.x; if (Math.abs(den) < 0.7) continue; const s = ((w.x1 - P.x) * u.y - (w.y1 - P.z) * u.x) / den, k = ((w.x1 - P.x) * n.z - (w.y1 - P.z) * n.x) / den; if (s > -0.2 && s < reach && k > -0.25 && k < u.L + 0.25 && (!b || s < b)) b = s } return b };
@@ -452,9 +452,10 @@ export function toProject(chosen, opts = {}) {
     out.under.push({ sheet: s.n, box: b.sheetBox, mpu: b.mpu, x: r3(P.x), y: r3(P.z), rot, floor: b.floor || 0, w: (b.sheetBox.x1 - b.sheetBox.x0) * b.mpu, h: (b.sheetBox.y1 - b.sheetBox.y0) * b.mpu });
   }
   const fu = opts.fused;
+  if (fu?.fix) for (const q of fu.fix) if (chosen.some(({ b }) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), r = T(b.bbox.x1, b.bbox.z1); return q.x > Math.min(p.x, r.x) - 5 && q.x < Math.max(p.x, r.x) + 5 && q.y > Math.min(p.z, r.z) - 5 && q.y < Math.max(p.z, r.z) + 5 })) (out.fix ||= []).push({ ...q });
   if (fu) { const inB = (b, x, z) => { if (!b.place) return false; const T = xf(b.place), p = T(b.bbox.x0, b.bbox.z0), q = T(b.bbox.x1, b.bbox.z1); return x > Math.min(p.x, q.x) - 0.8 && x < Math.max(p.x, q.x) + 0.8 && z > Math.min(p.z, q.z) - 0.8 && z < Math.max(p.z, q.z) + 0.8 };
     const drawn = out.columns || []; out.columns = fu.columns.filter(c => chosen.some(({ b }) => inB(b, c.x, c.z))).map(c => ({ x: r3(c.x), y: r3(c.z), s: c.s })); for (const c of drawn) if (!out.columns.some(o => (o.floor || 0) === c.floor && Math.hypot(o.x - c.x, o.y - c.y) < 0.6)) out.columns.push(c);
-    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails; out.railing = fu.railing || null; out.ceiling = fu.ceiling || null;
+    const whole = placed.length && (opts.allPlaced ?? true); out.roof = whole ? fu.roof : null; out.foyers = whole ? fu.foyers : []; out.corridor = fu.corridor; out.found = fu.found; out.rails = fu.rails; out.railing = fu.railing || null; out.ceiling = fu.ceiling || null; out.steel = fu.steel || null;
     out.beams = whole ? fu.beams || [] : []; out.gbeams = (fu.gbeams || []).filter(g => chosen.some(({ b }) => inB(b, (g.p[0] + g.q[0]) / 2, (g.p[1] + g.q[1]) / 2)));
     // outside ramps run from the ground up to the corridor, or to room level at an entrance; the entrance handrail stops either side
     out.cuts = whole ? fu.cuts || [] : [];

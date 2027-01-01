@@ -4,6 +4,8 @@
 // plan), roof plan (roof outline and the open court in it), sections and details (levels, footing sizes, corridor level,
 // roof edge), and the door and window legends (real sizes).
 import { extract } from './trace.js';
+import { ceilingItems } from './electrics.js';
+import { readSteel } from './steel.js';
 
 const rgb = c => { const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c || ''); return m ? [1, 2, 3].map(i => parseInt(m[i], 16)) : [0, 0, 0] };
 const isNote = c => { const [r, g, b] = rgb(c); return (r > 180 && g < 120 && b < 120) || (Math.min(r, g, b) > 140 && Math.max(r, g, b) - Math.min(r, g, b) < 20) }; // red dimensions, grey grid lines
@@ -257,6 +259,9 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
   // ---- heights from the elevations and sections: doors and windows with no mark, and how the handrail is made
   progress('Reading the elevations', 0.975);
   try { await readFaces(pdf, OPS, R, blocks.map(({ b }) => ({ b, T: T(b) })), X, say) } catch (e) { console.warn('elevations', e) }
+  try { X.steel = readSteel(R.sheets); if (X.steel) { const q = X.steel, l = [q.col && 'columns ' + q.col, q.pad && 'bases ' + q.pad, q.strip && 'wall footings ' + q.strip, q.wallV && 'walls ' + q.wallV, q.roof && 'roof slab ' + q.roof, Object.keys(q.beams).length && Object.keys(q.beams).length + ' beam type' + (Object.keys(q.beams).length > 1 ? 's' : ''), q.mesh && q.mesh + ' mesh'].filter(Boolean); say('Steel bar sizes read from the details: ' + l.join(', '), q.from) } } catch (e) { console.warn('steel', e) }
+  progress('Reading the electrical plans', 0.98);
+  try { await readLights(pdf, OPS, R, blocks.map(({ b }) => ({ b, T: T(b) })), X, analyse, say) } catch (e) { console.warn('electrics', e) }
   // ---- section cuts: give each mark the title it has on the section sheet; sections with no mark are placed from the rooms they name
   const all = blocks.map(({ b }) => [T(b)(b.bbox.x0, b.bbox.z0), T(b)(b.bbox.x1, b.bbox.z1)]).flat(), bx = { x0: Math.min(...all.map(p => p.x)), x1: Math.max(...all.map(p => p.x)), z0: Math.min(...all.map(p => p.z)), z1: Math.max(...all.map(p => p.z)) };
   const rooms = blocks.flatMap(({ b }) => b.labels.filter(l => !l.rot).map(l => ({ s: l.s, b, ...T(b)(l.x, l.z) })));
@@ -278,6 +283,23 @@ export async function fuse(pdf, OPS, R, analyse, progress = () => { }) {
 
 // Elevations and sections show every opening at its true size and height. Find the boxes drawn on each row of views, slide each
 // run of wall along until its known doors and windows land on boxes, then read the others off at the same places.
+// ---- electrical and lighting plans: lined up with the walls wherever they sit and whatever scale is printed on them
+async function readLights(pdf, OPS, R, blocks, X, analyse, say) {
+  const all = blocks.map(({ b, T }) => { const w = b.walls.map(w => { const p = T(w.x1, w.y1), q = T(w.x2, w.y2); return { x1: p.x, y1: p.z, x2: q.x, y2: q.z, t: w.t } }), p = T(b.bbox.x0, b.bbox.z0), q = T(b.bbox.x1, b.bbox.z1); return { w, len: w.reduce((s, w) => s + Math.hypot(w.x2 - w.x1, w.y2 - w.y1), 0), bb: { x0: Math.min(p.x, q.x), x1: Math.max(p.x, q.x), z0: Math.min(p.z, q.z), z1: Math.max(p.z, q.z) } } });
+  const whole = { w: all.flatMap(a => a.w), len: all.reduce((s, a) => s + a.len, 0), bb: { x0: Math.min(...all.map(a => a.bb.x0)), x1: Math.max(...all.map(a => a.bb.x1)), z0: Math.min(...all.map(a => a.bb.z0)), z1: Math.max(...all.map(a => a.bb.z1)) } }, on = all.length > 1 ? [whole, ...all] : [whole]; X.fix = []; const used = [];
+  for (const s of R.sheets) { const txt = s.title + ' ' + s.items.filter(i => i.h > 7).map(i => i.s).join(' '); if (/plan|found|roof|elev|section/.test(s.role) && !/ELECTRIC|LIGHTING|REFLECTED/i.test(s.title) || !/ELECTRICAL (?:LAYOUT |FLOOR )?PLAN|LIGHTING (?:LAYOUT|PLAN)|REFLECTED CEILING|ELECTRICAL LAYOUT|CEILING PLAN/i.test(txt)) continue;
+    const pg = await pdf.getPage(s.n); let a; try { a = await analyse(pg, { ...s, role: 'plan' }, OPS) } catch (e) { continue } const data = a._data || await extract(pg, OPS), fl = /\b(FIRST|1ST|UPPER)\b/i.test(s.title) ? 1 : /\b(SECOND|2ND)\b/i.test(s.title) ? 2 : 0; let got = 0;
+    for (const fb of a.buildings || []) { if (!fb.walls.length) continue; const A = runs(fb.walls), long = b => Math.max(b.x1 - b.x0, b.z1 - b.z0), short = b => Math.min(b.x1 - b.x0, b.z1 - b.z0); let best = null;
+      for (const t of on) { const k0 = long(t.bb) / long(fb.bbox), ks = [...new Set([1, 0.5, 2, 0.75, 1.5, 3.125, 0.96, 1.0417, 2.0833, 1.5625, k0, short(t.bb) / short(fb.bbox), ...Array.from({ length: 13 }, (_, i) => k0 * (0.97 + i * 0.005))].map(k => Math.round(k * 1e4) / 1e4))].filter(k => long(fb.bbox) * k < long(t.bb) * 1.15 && long(fb.bbox) * k > long(t.bb) * 0.5), B = runs(t.w); for (const d of ['H', 'V']) B[d].sort((p, q) => p.v - q.v);
+        const f = register(A, B, { ks, pref: ks, tol: 0.05 }); if (!f) continue; f.fit = f.s / Math.max(f.total, t.len); if (!best || f.fit > best.fit) best = { ...f, t } }
+      if (!best || best.fit < 0.2) continue; const mp0 = (fb.mpu || a.mpu) * best.k, ox = fb.origin.x, oy = fb.origin.y, L = hv(data, x => (x - ox) * mp0 + best.dx, y => (y - oy) * mp0 + best.dz, () => true);
+      // now the other way round: every wall of the model against the lines on the sheet, both faces, close to where it already sits
+      const fine = register(runs(best.t.w), L, { faces: true, range: 1.5, ks: Array.from({ length: 21 }, (_, i) => 0.98 + i * 0.002), pref: [1], tol: 0.04 }); if (!fine || fine.share < 0.45) continue;
+      const mp = mp0 / fine.k, FX = x => ((x - ox) * mp0 + best.dx - fine.dx) / fine.k, FZ = y => ((y - oy) * mp0 + best.dz - fine.dz) / fine.k; if (globalThis.DBL) console.log(s.n, fb.name, best.k, best.fit, fine.k, fine.dx, fine.dz, fine.share);
+      const it = ceilingItems(data, FX, FZ, best.t.bb, best.t.w, s.items.map(i => ({ x: FX(i.x + i.w / 2), y: FZ(i.y - i.h / 2) })), all.flatMap((_, n) => { const { b, T } = blocks[n]; return (b.fix || []).map(q => { const p = T(q.x, q.y); return { ...q, x: p.x, y: p.z, r: (q.r + Math.round((b.place?.rot || 0) / 90) + 8) % 4 } }) })); for (const q of it) if (!X.fix.some(o => (o.floor || 0) === fl && Math.hypot(o.x - q.x, o.y - q.y) < 0.4)) { X.fix.push({ ...q, ...(fl ? { floor: fl } : {}) }); got++ } }
+    if (got) used.push(s.n) }
+  const n = k => X.fix.filter(f => f.k === k).length, pl = (v, t) => v && v + ' ' + t + (v > 1 ? 's' : ''); if (X.fix.length) say('From the electrical plan: ' + [pl(n('fan'), 'ceiling fan'), pl(n('light'), 'light panel'), pl(n('lamp'), 'round ceiling light')].filter(Boolean).join(', '), used);
+}
 async function readFaces(pdf, OPS, R, blocks, X, say) {
   const all = []; for (const { b, T } of blocks) for (const w of b.walls) { const A = T(w.x1, w.y1), Q = T(w.x2, w.y2), L = Math.hypot(Q.x - A.x, Q.z - A.z) || 1, ux = (Q.x - A.x) / L, uz = (Q.z - A.z) / L; for (const o of w.openings) { const S = X.sizes[o.tag], k = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1, off = o.off * L / k, known = S && Math.abs(S.w - o.w) < 0.25 && S.h ? { h: S.h, sill: o.kind === 'door' ? 0 : S.sill ?? 2.134 - S.h } : null; all.push({ o, known, w: known ? S.w : o.w, vert: Math.abs(uz) > Math.abs(ux), u: Math.abs(uz) > Math.abs(ux) ? A.z + uz * off : A.x + ux * off, v: Math.abs(uz) > Math.abs(ux) ? A.x + ux * off : A.z + uz * off }) } }
   const faces = []; for (const q of all) { let f = faces.find(f => f.vert === q.vert && Math.abs(f.v - q.v) < 0.7); if (!f) faces.push(f = { vert: q.vert, v: q.v, ops: [] }); f.ops.push(q) }

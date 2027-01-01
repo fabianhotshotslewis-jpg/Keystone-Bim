@@ -5,6 +5,7 @@ import { readSet, toProject } from './pdfimport.js';
 import { makeView, elevation, SIDES } from './section.js';
 import { blocks, hits, standing, tour, roomsOf, sides, roomSides } from './rooms.js';
 import { foundations, foundSet, hasFooting, WALL_TYPES, uid, newProject, sampleProject, level, wallLen, wallH, openingsOf, extendedWalls, slabFor, ceilingsOf, quantities } from './model.js';
+import { barsOf, barSpec, STEEL_ROWS, TYPICAL } from './steel.js';
 import { writeIFC } from './ifcwrite.js';
 import { toDXF, parseDXF, layerName } from './dxf.js';
 
@@ -121,7 +122,7 @@ function bboxItem(e) {
   }
   return null;
 }
-function allOnLevel() { return [...P.walls.filter(w => w.lv === cur).map(w => ({ k: 'wall', id: w.id })), ...P.columns.filter(c => c.lv === cur).map(c => ({ k: 'col', id: c.id })), ...P.pave.filter(c => c.lv === cur).map(c => ({ k: 'pave', id: c.id })), ...P.fix.filter(c => c.lv === cur).map(c => ({ k: 'fix', id: c.id })), ...P.draft.filter(editable).map(d => ({ k: 'd', id: d.id }))] }
+function allOnLevel() { return [...P.walls.filter(w => w.lv === cur).map(w => ({ k: 'wall', id: w.id })), ...P.columns.filter(c => c.lv === cur).map(c => ({ k: 'col', id: c.id })), ...P.pave.filter(c => c.lv === cur).map(c => ({ k: 'pave', id: c.id })), ...P.fix.filter(c => c.lv === cur && (!ABOVE.has(c.k) || F.lit)).map(c => ({ k: 'fix', id: c.id })), ...P.draft.filter(editable).map(d => ({ k: 'd', id: d.id }))] }
 function kindName(s) { const e = find(s); return s.k === 'fix' ? FIXN[e?.k] || 'Fitting' : s.k === 'wall' ? 'Wall' : s.k === 'col' ? 'Column' : s.k === 'pave' ? ({ ramp: 'Ramp', roof: 'Roof slab', rail: 'Handrail', beam: e?.ground ? 'Ground beam' : 'Beam' }[e?.kind] || 'Paving') : s.k === 'open' ? (e?.kind === 'door' ? 'Door' : 'Window') : KIND[e?.k] || 'Item' }
 
 /* ---------------- transforms ---------------- */
@@ -334,7 +335,7 @@ function drawPlan() {
   for (const e of EW) { path(wallPoly(e)); cx.strokeStyle = edge; cx.lineWidth = lwW * 2; cx.stroke() }
   for (const e of EW) { path(wallPoly(e)); cx.fillStyle = PLOT ? '#9a9a9a' : e.w.type === 'b100' ? '#8b96a8' : '#a3aec0'; cx.fill() }
   for (const e of EW) { const isS = isSel('wall', e.w.id), isH = hv('wall', e.w.id); if (!isS && !isH) continue; path(wallPoly(e)); cx.fillStyle = isS ? '#b7791f' : '#64748b'; cx.fill(); if (isS) { cx.strokeStyle = '#fbbf24'; cx.lineWidth = 2; cx.stroke() } }
-  if (!F.found) for (const q of P.fix) if (q.lv === cur) drawFix(q, isSel('fix', q.id) ? '#fbbf24' : hv('fix', q.id) ? '#cbd5e1' : null);
+  const lit = F.lit && !F.found; if (!F.found) for (const q of P.fix) if (q.lv === cur && (!ABOVE.has(q.k) || lit)) drawFix(q, isSel('fix', q.id) ? '#fbbf24' : hv('fix', q.id) ? '#cbd5e1' : null);
   if (!F.found) for (const e of EW) for (const o of openingsOf(P, e.w.id)) drawOpening(e, o);
   for (const c of cols) { const [sx, sy] = W2S(c.x - c.s / 2, c.y - c.s / 2), isS = isSel('col', c.id);
     cx.fillStyle = PLOT ? '#000000' : isS ? '#fbbf24' : '#a78bfa'; cx.fillRect(sx, sy, c.s * cam.s, c.s * cam.s); cx.strokeStyle = PLOT ? '#000000' : '#ede9fe'; cx.lineWidth = U(); cx.strokeRect(sx, sy, c.s * cam.s, c.s * cam.s) }
@@ -362,12 +363,17 @@ function drawFootings() {
 }
 const swingG = (e, o) => { const s = o.sw === -1 ? -1 : 1, end = o.hs === 'b', w = e.w, h = w.t / 2, at = o.off + (end ? o.w / 2 : -o.w / 2), hx = w.x1 + e.ux * at - e.uy * h * s, hy = w.y1 + e.uy * at + e.ux * h * s; return { hx, hy, lx: -e.uy * s, ly: e.ux * s, cx: end ? -e.ux : e.ux, cy: end ? -e.uy : e.uy, s, end } };
 // fittings: toilets, basins, counters and the like
-const FIXN = { wc: 'Toilet', basin: 'Basin', counter: 'Counter', trough: 'Wash trough', urinal: 'Urinal', fridge: 'Freezer', board: 'White board', table: 'Table', step: 'Door step' };
+const FIXN = { wc: 'Toilet', basin: 'Basin', counter: 'Counter', trough: 'Wash trough', urinal: 'Urinal', fridge: 'Freezer', board: 'White board', table: 'Table', step: 'Door step', shower: 'Shower', fan: 'Ceiling fan', light: 'Light panel', lamp: 'Ceiling light' };
+const ABOVE = new Set(['fan', 'light', 'lamp']); // fixed to the ceiling: shown on the lighting plan, not the floor plan
 // a point in a fitting's own terms: a along the wall (left to right as you face it), o out from the wall
 const fixAt = (q, a, o) => { const [ux, uy] = [[1, 0], [0, 1], [-1, 0], [0, -1]][q.r]; return [q.x + ux * (o - q.d / 2) - uy * a, q.y + uy * (o - q.d / 2) + ux * a] };
 const fixAl = (q, v) => q.r === 1 || q.r === 2 ? -v : v; // distances along were measured in x or y
 const fixPts = q => [[-q.w / 2, 0], [q.w / 2, 0], [q.w / 2, q.d], [-q.w / 2, q.d]].map(([a, o]) => fixAt(q, a, o));
 function drawFix(q, over) { const col = over || (PLOT ? '#000000' : q.k === 'step' ? '#94a3b8' : '#7c9cc4'), P4 = (a0, a1, o0, o1) => { path([fixAt(q, a0, o0), fixAt(q, a1, o0), fixAt(q, a1, o1), fixAt(q, a0, o1)]); cx.stroke() }, oval = (a, o, ra, ro) => { path(Array.from({ length: 24 }, (_, i) => fixAt(q, a + Math.cos(i / 24 * PI2) * ra, o + Math.sin(i / 24 * PI2) * ro))); cx.stroke() }; cx.strokeStyle = col; cx.lineWidth = PLOT ? 0.18 * U() : over ? 2 : 1; const w = q.w / 2;
+  if (q.k === 'fan') { const n = q.blades || 5, R = q.w / 2; cx.strokeStyle = over || (PLOT ? '#000000' : '#f472b6'); oval(0, q.d / 2, 0.13, 0.13); oval(0, q.d / 2, 0.06, 0.06); for (let i = 0; i < n; i++) { const t = (q.a || 0) + i * PI2 / n, c = Math.cos(t), z = Math.sin(t), pt = (r, k) => [q.x + c * r - z * k, q.y + z * r + c * k]; path([pt(0.17, -0.05), pt(R, -0.075), pt(R, 0.075), pt(0.17, 0.05)]); cx.stroke() } return }
+  if (q.k === 'light') { cx.strokeStyle = over || (PLOT ? '#000000' : '#fde047'); P4(-w, w, 0, q.d); cx.beginPath(); for (const [a, b] of [[-w, w], [w, -w]]) { cx.moveTo(...W2S(...fixAt(q, a, 0))); cx.lineTo(...W2S(...fixAt(q, b, q.d))) } cx.stroke(); return }
+  if (q.k === 'lamp') { cx.strokeStyle = over || (PLOT ? '#000000' : '#fde047'); oval(0, q.d / 2, 0.12, 0.12); cx.beginPath(); for (const [a, b, c, d] of [[-0.2, 0, 0.2, 0], [0, -0.2, 0, 0.2]]) { cx.moveTo(...W2S(q.x + a, q.y + b)); cx.lineTo(...W2S(q.x + c, q.y + d)) } cx.stroke(); return }
+  if (q.k === 'shower') { P4(-w, w, 0, q.d); P4(-w + 0.06, w - 0.06, 0.06, q.d - 0.06); oval(0, q.d / 2, 0.05, 0.05); cx.beginPath(); for (const [a, b] of [[-w + 0.06, w - 0.06], [w - 0.06, -w + 0.06]]) { cx.moveTo(...W2S(...fixAt(q, a, 0.06))); cx.lineTo(...W2S(...fixAt(q, b, q.d - 0.06))) } cx.stroke(); return }
   if (q.k === 'wc') { P4(-w, w, 0, q.d * 0.28); oval(0, q.d * 0.66, w * 0.72, q.d * 0.33); return } P4(-w, w, 0, q.d);
   for (const v of q.n || []) { const a = fixAl(q, v), r = Math.min(0.19, q.w / 2 - 0.05); P4(a - r, a + r, q.d * 0.2, q.d * 0.85); oval(a, q.d * 0.55, 0.025, 0.025) } if (q.hob != null) for (const i of [-1, 1]) for (const j of [-1, 1]) oval(fixAl(q, q.hob) + i * 0.15, q.d / 2 + j * 0.13, 0.07, 0.07); if (q.k === 'trough') P4(-w + 0.06, w - 0.06, 0.08, q.d - 0.08); if (q.k === 'fridge') { const A = fixAt(q, -w, 0), B = fixAt(q, w, q.d); cx.beginPath(); cx.moveTo(...W2S(...A)); cx.lineTo(...W2S(...B)); cx.stroke() } }
 function drawOpening(e, o, ghost) {
@@ -510,7 +516,7 @@ function pick(p, only) {
   let best = null, bd = tol;
   for (const d of P.draft) if (editable(d) && ok(d.k)) { const dd = distItem(d, p); if (dd < bd) { bd = dd; best = { k: 'd', id: d.id } } }
   if (!best && ok('pave') && F.found) { const g = P.pave.find(a => a.kind === 'beam' && a.ground && a.lv === cur && segDist(p, { x: a.pts[0][0], y: a.pts[0][1] }, { x: a.pts[1][0], y: a.pts[1][1] }) < Math.max(tol, a.w / 2)); if (g) best = { k: 'pave', id: g.id } }
-  if (!best && ok('fix') && !F.found) { const q = P.fix.find(q => q.lv === cur && inPoly(p, fixPts(q))); if (q) best = { k: 'fix', id: q.id } }
+  if (!best && ok('fix') && !F.found) { const q = P.fix.find(q => q.lv === cur && ABOVE.has(q.k) === !!F.lit && inPoly(p, fixPts(q))); if (q) best = { k: 'fix', id: q.id } }
   if (!best && ok('pave') && !F.found) { const on = P.pave.filter(a => a.lv === cur && a.kind !== 'roof' && a.kind !== 'rail' && a.kind !== 'beam'), rl = P.pave.find(a => a.lv === cur && (a.kind === 'beam' ? !a.ground && segDist(p, { x: a.pts[0][0], y: a.pts[0][1] }, { x: a.pts[1][0], y: a.pts[1][1] }) < Math.max(tol, a.w / 2) : a.kind === 'rail' ? segDist(p, { x: a.pts[0][0], y: a.pts[0][1] }, { x: a.pts[1][0], y: a.pts[1][1] }) < tol : a.kind === 'roof' && [a.pts, a.hole].some(r => r && r.some((q, i) => { const n = r[(i + 1) % r.length]; return segDist(p, { x: q[0], y: q[1] }, { x: n[0], y: n[1] }) < tol })))), hit = a => inPoly(p, a.pts) && !(a.hole && inPoly(p, a.hole)); const r = rl || on.find(a => a.kind === 'ramp' && hit(a)) || on.find(a => a.kind !== 'ramp' && hit(a)); if (r) best = { k: 'pave', id: r.id } }
   if (ok('wall')) for (const w of P.walls) if (w.lv === cur) { const hw = F.found && hasFooting(P, w) ? Math.max(w.t, w.fw ?? foundSet(P).fw) / 2 : w.t / 2, dd = Math.max(0, segDist(p, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }) - hw); if (dd < bd - 1e-9) { bd = dd; best = { k: 'wall', id: w.id } } }
   return best;
@@ -823,7 +829,9 @@ addEventListener('keydown', e => {
 /* ---------------- side & properties panels ---------------- */
 function renderSide() {
   const lvs = [...P.levels].sort((a, b) => b.elev - a.elev), q = quantities(P), nd = P.draft.filter(d => d.lv === dlv()).length;
-  $('#side').innerHTML = `<h3>Storeys</h3>${lvs.map(l => `<div class="lv" data-lv="${esc(l.id)}" aria-current="${l.id === cur && !F.found && !F.view}"><b>${esc(l.name)}</b><span class="mono">+${nf(l.elev)}</span></div>`).join('')}
+  $('#side').innerHTML = `<h3>Storeys</h3>${lvs.map(l => `<div class="lv" data-lv="${esc(l.id)}" aria-current="${l.id === cur && !F.found && !F.view && !F.lit}"><b>${esc(l.name)}</b><span class="mono">+${nf(l.elev)}</span></div>`).join('')}
+  ${P.fix.some(f => ABOVE.has(f.k)) ? `<div class="lv" data-lit aria-current="${!!F.lit && !F.found && !F.view}"><b>Lighting plan</b><span class="mono">${P.fix.filter(f => ABOVE.has(f.k)).length}</span></div>` : ''}
+  <div class="lv" data-stl aria-current="${!!v3s.steel}"><b>Steel</b><span class="mono">${v3s.steel ? 'on' : 'off'}</span></div>
   <div class="lv" data-fnd aria-current="${F.found && !F.view}"><b>Foundations</b><span class="mono">${nf(foundSet(P).gl - foundSet(P).depth)}</span></div>
   ${vwRow({ t: 'roof' }, 'Roof plan')}
   <button class="b" id="addLv" style="width:100%">+ Add storey above</button>
@@ -837,11 +845,12 @@ function renderSide() {
   ${P.columns.filter(c => c.lv === cur).map((c, i) => `<div data-s="col:${esc(c.id)}" class="${isSel('col', c.id) ? 'sel' : ''}"><span>Column ${i + 1}</span><span class="mono">${Math.round(c.s * 1000)}</span></div>`).join('')}
   ${P.pave.filter(a => a.lv === cur).map(a => `<div data-s="pave:${esc(a.id)}" class="${isSel('pave', a.id) ? 'sel' : ''}"><span>${a.kind === 'ramp' ? 'Ramp' : esc(a.name || 'Paving')}</span><span class="mono">${a.kind === 'rail' || a.kind === 'beam' ? nf(D(a.pts[1][0] - a.pts[0][0], a.pts[1][1] - a.pts[0][1])) + ' m' : a.kind === 'ramp' ? nf(rampSlope(a).run) + ' m' : nf(paveArea(a), 0) + ' m²'}</span></div>`).join('')}
   ${nd ? `<div data-alld><span>Drawing items</span><span class="mono">${nd}</span></div>` : ''}</div>
-  <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b>${['wc', 'basin', 'trough', 'urinal', 'board'].map(k => { const l = P.fix.filter(f => f.k === k), n = k === 'basin' ? l.reduce((t, f) => t + Math.max(1, f.n?.length || 0), 0) : l.length; return n ? `<span>${{ wc: 'Toilets', basin: 'Basins and sinks', trough: 'Wash troughs', urinal: 'Urinals', board: 'White boards' }[k]}</span><b>${n}</b>` : '' }).join('')}<span>Floor slab area</span><b>${nf(q.slabArea)} m²</b>${q.paveArea ? `<span>Paving area</span><b>${nf(q.paveArea)} m²</b><span>Paving concrete</span><b>${nf(q.paveVol)} m³</b>` : ''}${q.roofArea ? `<span>Roof slab area</span><b>${nf(q.roofArea)} m²</b><span>Roof concrete</span><b>${nf(q.roofVol)} m³</b>` : ''}${q.beamLen ? `<span>Roof beams</span><b>${nf(q.beamLen)} m (${nf(q.beamVol)} m³)</b>` : ''}${q.gbLen ? `<span>Ground beams</span><b>${nf(q.gbLen)} m (${nf(q.gbVol)} m³)</b>` : ''}${q.railLen ? `<span>Handrail</span><b>${nf(q.railLen)} m</b>` : ''}${q.ramps ? `<span>Ramps</span><b>${q.ramps} (${nf(q.rampVol)} m³)</b>` : ''}</div>`;
-  $('#hLv').textContent = F.view ? viewName() : (F.found ? 'Foundations' : level(P, cur).name) + ' · ' + (P.layers.find(l => l.id === P.curLayer)?.name || '0');
+  <h3>Building quantities</h3><div class="qty"><span>Wall length</span><b>${nf(q.wallLen)} m</b><span>Net wall area</span><b>${nf(q.wallArea)} m²</b><span>Wall volume</span><b>${nf(q.wallVol)} m³</b><span>Doors / windows</span><b>${q.doors} / ${q.windows}</b><span>Columns</span><b>${q.cols}</b>${['wc', 'basin', 'trough', 'urinal', 'shower', 'board', 'fan', 'light', 'lamp'].map(k => { const l = P.fix.filter(f => f.k === k), n = k === 'basin' ? l.reduce((t, f) => t + Math.max(1, f.n?.length || 0), 0) : l.length; return n ? `<span>${{ wc: 'Toilets', basin: 'Basins and sinks', trough: 'Wash troughs', urinal: 'Urinals', shower: 'Showers', board: 'White boards', fan: 'Ceiling fans', light: 'Light panels', lamp: 'Round ceiling lights' }[k]}</span><b>${n}</b>` : '' }).join('')}<span>Floor slab area</span><b>${nf(q.slabArea)} m²</b>${q.paveArea ? `<span>Paving area</span><b>${nf(q.paveArea)} m²</b><span>Paving concrete</span><b>${nf(q.paveVol)} m³</b>` : ''}${q.roofArea ? `<span>Roof slab area</span><b>${nf(q.roofArea)} m²</b><span>Roof concrete</span><b>${nf(q.roofVol)} m³</b>` : ''}${q.beamLen ? `<span>Roof beams</span><b>${nf(q.beamLen)} m (${nf(q.beamVol)} m³)</b>` : ''}${q.gbLen ? `<span>Ground beams</span><b>${nf(q.gbLen)} m (${nf(q.gbVol)} m³)</b>` : ''}${q.railLen ? `<span>Handrail</span><b>${nf(q.railLen)} m</b>` : ''}${q.ramps ? `<span>Ramps</span><b>${q.ramps} (${nf(q.rampVol)} m³)</b>` : ''}</div>`;
+  $('#hLv').textContent = F.view ? viewName() : (F.found ? 'Foundations' : F.lit ? 'Lighting plan' : level(P, cur).name) + ' · ' + (P.layers.find(l => l.id === P.curLayer)?.name || '0');
   document.querySelectorAll('[data-vw]').forEach(d => d.onclick = () => setView(JSON.parse(d.dataset.vw))); if ($('#addSec')) $('#addSec').onclick = () => { if (F.view) setView(null); F.found = false; renderSide(); setTool('section') }; if ($('#srcGo')) $('#srcGo').onclick = () => rebuildFromDrawing();
-  $('[data-fnd]').onclick = () => { F.view = null; F.found = true; cur = [...P.levels].sort((a, b) => a.elev - b.elev)[0].id; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() };
-  document.querySelectorAll('[data-lv]').forEach(d => d.onclick = () => { F.found = false; F.view = null; cur = d.dataset.lv; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() });
+  $('[data-stl]').onclick = () => setSteel(!v3s.steel); if ($('[data-lit]')) $('[data-lit]').onclick = () => { F.view = null; F.found = false; F.lit = true; const f = P.fix.find(f => ABOVE.has(f.k)); if (!P.fix.some(q => ABOVE.has(q.k) && q.lv === cur)) cur = f.lv; S = []; setTool('select'); if ($('#stage').classList.contains('v3d') || !$('#stage').classList.contains('plan')) $('[data-v=plan]').click(); renderSide(); renderProps(); fitPlan(); rebuild3D() };
+  $('[data-fnd]').onclick = () => { F.view = null; F.lit = false; F.found = true; cur = [...P.levels].sort((a, b) => a.elev - b.elev)[0].id; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() };
+  document.querySelectorAll('[data-lv]').forEach(d => d.onclick = () => { F.found = false; F.view = null; F.lit = false; cur = d.dataset.lv; S = []; setTool(tool === 'select' ? 'select' : tool); renderSide(); renderProps(); fitPlan(); rebuild3D() });
   $('#addLv').onclick = () => { const top = [...P.levels].sort((a, b) => b.elev - a.elev)[0], id = uid('L');
     edit('Storey added.', () => P.levels.push({ id, name: P.levels.length === 1 ? 'First floor' : 'Floor ' + (P.levels.length + 1), elev: r3(top.elev + top.height + (P.settings.slabT || 0.15)), height: top.height })); cur = id; renderSide(); renderProps(); drawPlan() };
   document.querySelectorAll('[data-s]').forEach(d => d.onclick = () => { const [k, id] = d.dataset.s.split(':'); setTool('select'); S = [{ k, id }]; afterSelect() });
@@ -903,7 +912,8 @@ function renderProps() {
     h = `<h3>${S.length} selected</h3><div class="qty">${Object.entries(kinds).map(([k, n]) => `<span>${esc(k)}</span><b>${n}</b>`).join('')}</div><p></p>`
       + (S.some(r => r.k === 'd') ? field('Layer (drawing items)', 'mlayer', '', { sel: [['', '— keep —'], ...P.layers.map(l => [l.id, l.name])] }) + field('Colour (drawing items)', 'mcolor', '-', { sel: [['-', '— keep —'], ...COLORS] }) + field('Fill (closed shapes)', 'mfill', '-', { sel: [['-', '— keep —'], ['', 'None'], ...Object.entries(HATCHES)] }) : '')
       + `<p class="note">Use Move, Copy, Rotate, Mirror, Scale or Array on the bar above to change them together.</p><button class="b" id="del" style="width:100%">Erase all ${S.length}</button>`;
-  } else if (!el && F.found) h = foundProps();
+  } else if (!el && v3s.steel) h = steelProps();
+  else if (!el && F.found) h = foundProps();
   else if (!el) {
     h = `<h3>Drawing settings</h3>${field('New walls', 'curType', P.curType || 'b150', { sel: Object.entries(WALL_TYPES).map(([k, v]) => [k, v.name]) })}
     <div class="g2">${field('Door width (m)', 'dW', P.defaults?.door?.w ?? 0.9)}${field('Door height', 'dH', P.defaults?.door?.h ?? 2.1)}</div>
@@ -931,7 +941,7 @@ function renderProps() {
   else if (s.k === 'pave') h = paveProps(el);
   else h = draftProps(el);
   $('#props').innerHTML = h;
-  $('#props').querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => setProp(inp.dataset.k, inp.value));
+  bindSteel(); $('#props').querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => setProp(inp.dataset.k, inp.value));
   if ($('#del')) $('#del').onclick = eraseSel;
   if ($('#bExp')) $('#bExp').onclick = explodeSel;
   if ($('#copyDown')) $('#copyDown').onclick = () => copyStorey();
@@ -963,6 +973,7 @@ function setProp(k, v) {
     if (k === 'rpHigh' && ok(num, -20, 50)) return edit('Ramp level set.', () => el.high = num);
     return toast('Please enter a sensible number') }
   if (S.length > 1) { if (k === 'mlayer' && v) return edit('Layer changed.', () => { for (const r of S) if (r.k === 'd') find(r).layer = v }); if (k === 'mfill' && v !== '-') return edit('Fill changed.', () => { for (const r of S) { const d = find(r); if (d && r.k === 'd' && (FILLABLE(d) || d.k === 'pline')) { if (v) { d.fill = v; if (d.k === 'pline') d.closed = true } else delete d.fill } } }); if (k === 'mcolor' && v !== '-') return edit('Colour changed.', () => { for (const r of S) if (r.k === 'd') find(r).color = v || undefined }); return }
+  if (k.startsWith('st_')) return setSteelSize(k.slice(3), v);
   if (k.startsWith('f_')) { const key = k.slice(2), f = (P.found ||= {});
     if (key === 'part') return edit(null, () => f.part = v === '1'); if (key === 'on') return edit(null, () => f.on = v === '1');
     if (key === 'gl' && ok(num, 0, 5)) return edit('Ground level set.', () => f.gl = -num);
@@ -1052,7 +1063,7 @@ function paintM(base, kind, own) { const c = inkOf(kind, own); if (!c) return ba
 const M_V = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92, vertexColors: true }), tc = new THREE.Color();
 // one mesh, a colour for each face: pick(normal) says which
 function tint(g, pick) { const n = g.attributes.normal, a = new Float32Array(n.count * 3); for (let i = 0; i < n.count; i++) { tc.set(pick(n.getX(i), n.getY(i), n.getZ(i))); a[i * 3] = tc.r; a[i * 3 + 1] = tc.g; a[i * 3 + 2] = tc.b } g.setAttribute('color', new THREE.BufferAttribute(a, 3)); return g }
-const v3s = { roof: true, cut: false }; let rbT = 0, fitted = false;
+const v3s = { roof: true, cut: false, steel: false }; let rbT = 0, fitted = false;
 function rebuild3D() { clearTimeout(rbT); rbT = setTimeout(build3D, 40) }
 function build3D() {
   if (!R) return; R.shadowMap.needsUpdate = true; draw3(4);
@@ -1060,7 +1071,7 @@ function build3D() {
   const lvs = [...P.levels].sort((a, b) => a.elev - b.elev), ci = lvs.findIndex(l => l.id === cur), SD = P.paint && (P.paint.out || P.paint.in) ? sides(P) : null, ceil = inkOf('ceil') || '#e9e9e6';
   const add = (geo, mat, x, y, z, ry, ud) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); if (ry) m.rotation.y = ry; m.castShadow = true; m.receiveShadow = true; m.userData = ud || {}; grp.add(m); return m };
   lvs.forEach((lv, i) => {
-    if ((v3s.cut && !walk || F.found) && i > ci) return;
+    if ((v3s.cut && !walk || F.found && !v3s.steel) && i > ci) return;
     const base = lv.elev, top = i === lvs.length - 1 || (v3s.cut && !walk && i === ci);
     for (const e of extendedWalls(P, lv.id)) {
       const w = e.w, H = wallH(P, w), ry = -Math.atan2(e.uy, e.ux), isS = isSel('wall', w.id), mat = isS ? M.sel : w.type === 'b100' ? M.part : w.type === 'rc250' ? M.rc : M.render;
@@ -1081,7 +1092,7 @@ function build3D() {
           const leaf = new THREE.Mesh(new THREE.BoxGeometry(lw - (two ? 0.005 : 0), hh - bar, 0.045), oS ? M.sel : paintM(M.door, 'door', o.pc)); leaf.position.set(lw / 2 * sE, (hh - bar) / 2, 0); leaf.castShadow = true; leaf.userData = { k: 'open', id: o.id }; piv.add(leaf); grp.add(piv) } } }
       piece(c, e.len, 0, H);
     }
-    for (const cl of P.columns.filter(c => c.lv === lv.id)) add(new THREE.BoxGeometry(cl.s, lv.height, cl.s), isSel('col', cl.id) ? M.sel : paintM(M.col, 'col', cl.pc), cl.x, base + lv.height / 2, cl.y, 0, { k: 'col', id: cl.id });
+    { const low = i === 0 && !F.found ? Math.max(0, -foundSet(P).gl) : 0; for (const cl of P.columns.filter(c => c.lv === lv.id)) add(new THREE.BoxGeometry(cl.s, lv.height + low, cl.s), isSel('col', cl.id) ? M.sel : paintM(M.col, 'col', cl.pc), cl.x, base + (lv.height - low) / 2, cl.y, 0, { k: 'col', id: cl.id }) } // ground floor columns stand on the ground, past the corridor beside them
     const t = P.settings.slabT || 0.15, rects = slabFor(P, lv.id);
     const flat = (pts, holes, d) => { const sh = new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], -p[1]))); for (const h of holes) sh.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], -p[1])))); const g = new THREE.ExtrudeGeometry(sh, { depth: d, bevelEnabled: false }); g.rotateX(-Math.PI / 2); return g };
     if (!(F.found && i === 0)) { const m = paintM(M.slab, 'floor'); if (rects.polys) for (const q of rects.polys) add(flat(q.pts, q.holes, t), m, 0, base - t, 0, 0, { k: 'slab' }); else for (const r of rects) add(new THREE.BoxGeometry(r.x1 - r.x0, t, r.z1 - r.z0), m, (r.x0 + r.x1) / 2, base - t / 2, (r.z0 + r.z1) / 2, 0, { k: 'slab' }) }
@@ -1090,16 +1101,17 @@ function build3D() {
   if (!F.found && (v3s.roof || walk) && !(v3s.cut && !walk)) { const mC = new THREE.MeshStandardMaterial({ color: inkOf('ceil') || '#f4f4f1', roughness: 0.95, side: THREE.DoubleSide }); for (const q of ceilingsOf(P)) { const sh = new THREE.Shape(q.pts.map(p => new THREE.Vector2(p[0], -p[1]))); for (const h of q.holes) sh.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], -p[1])))); const g = new THREE.ShapeGeometry(sh); g.rotateX(-Math.PI / 2); add(g, mC, 0, q.z0, 0, 0, { k: 'ceil' }).castShadow = false } }
   if (!F.found) fixMeshes(add, lvs, ci);
   paveMeshes(add);
-  // where the ground is below the floor, show the blockwork base under the ground floor walls
+  // where the ground is below the floor, the walls carry on down to it in the same finish, over the edge of the slab
   const gl = foundSet(P).gl, lv0 = lvs[0], tS = P.settings.slabT || 0.15; ground.position.y = lv0 ? lv0.elev + Math.min(-0.16, gl - 0.01) : -0.16;
-  if (!F.found && lv0 && gl < -tS - 0.02) for (const e of extendedWalls(P, lv0.id)) add(new THREE.BoxGeometry(e.len, -tS - gl, e.w.t), paintM(M.fwall, 'base'), (e.ax + e.bx) / 2, lv0.elev + (gl - tS) / 2, (e.ay + e.by) / 2, -Math.atan2(e.uy, e.ux), { k: 'wall', id: e.w.id });
-  ground.visible = !F.found; if (ctl) ctl.maxPolarAngle = F.found ? Math.PI * 0.6 : Math.PI * 0.495;
-  if (F.found && foundSet(P).on !== false) {
+  if (!F.found && lv0 && gl < -tS - 0.02) for (const e of extendedWalls(P, lv0.id)) add(new THREE.BoxGeometry(e.len, -gl - 0.0004, e.w.t + 0.004), inkOf('base') ? paintM(M.fwall, 'base') : paintM(e.w.type === 'b100' ? M.part : e.w.type === 'rc250' ? M.rc : M.render, 'out'), (e.ax + e.bx) / 2, lv0.elev + (gl - 0.0004) / 2, (e.ay + e.by) / 2, -Math.atan2(e.uy, e.ux), { k: 'wall', id: e.w.id });
+  const deep = F.found || v3s.steel && !walk; ground.visible = !deep; if (ctl) ctl.maxPolarAngle = deep ? Math.PI * 0.6 : Math.PI * 0.495;
+  if (deep && foundSet(P).on !== false) {
     const FD = foundations(P), lv0 = lvs[0], us = lv0.elev - (P.settings.slabT || 0.15);
     for (const t of FD.strips) { const ry = -Math.atan2(t.uy, t.ux), L = D(t.bx - t.ax, t.by - t.ay); add(new THREE.BoxGeometry(L, t.fd, t.fw), isSel('wall', t.w.id) ? M.sel : M.rc, (t.ax + t.bx) / 2, t.bot + t.fd / 2, (t.ay + t.by) / 2, ry, { k: 'wall', id: t.w.id }) }
     for (const e of extendedWalls(P, lv0.id)) { const t = FD.strips.find(x => x.w === e.w); if (!t || us - t.top < 0.01) continue; add(new THREE.BoxGeometry(e.len, us - t.top, e.w.t), M.fwall, (e.ax + e.bx) / 2, t.top + (us - t.top) / 2, (e.ay + e.by) / 2, -Math.atan2(e.uy, e.ux), { k: 'wall', id: e.w.id }) }
     for (const p of FD.pads) { add(new THREE.BoxGeometry(p.pw, p.pd, p.pw), isSel('col', p.c.id) ? M.sel : M.rc, p.c.x, p.bot + p.pd / 2, p.c.y, 0, { k: 'col', id: p.c.id }); if (us - p.top > 0.01) add(new THREE.BoxGeometry(p.c.s, us - p.top, p.c.s), M.col, p.c.x, p.top + (us - p.top) / 2, p.c.y, 0, { k: 'col', id: p.c.id }) }
   }
+  if (v3s.steel && !walk) drawSteel(ci, lvs);
   const bb = new THREE.Box3().setFromObject(grp);
   if (!bb.isEmpty()) { const c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3()).length() || 10;
     sunBox = { c, sz }; aimSun();
@@ -1143,6 +1155,7 @@ c3.addEventListener('pointerup', e => { if (!d3 || Math.hypot(e.clientX - d3[0],
   renderSide(); renderProps(); drawPlan(); rebuild3D() });
 $('#b3fit').onclick = fit3D;
 $('#b3roof').onclick = e => { v3s.roof = !v3s.roof; e.currentTarget.setAttribute('aria-pressed', v3s.roof); build3D() };
+$('#b3steel').onclick = () => setSteel(!v3s.steel);
 $('#b3cut').onclick = e => { v3s.cut = !v3s.cut; e.currentTarget.setAttribute('aria-pressed', v3s.cut); build3D() };
 
 /* ---------------- views, toggles ---------------- */
@@ -1177,8 +1190,8 @@ $('#bOpen').onclick = async () => {
   $('#mcard').querySelectorAll('[data-id]').forEach(b => b.onclick = () => { const p = ps.find(x => x.id === b.dataset.id); try { loadProject(JSON.parse(p.data)) } catch (e) { toast('Could not open that project') } closeModal() });
   $('#mFile').onclick = () => $('#fOpen').click(); $('#mClose').onclick = closeModal;
 };
-function loadProject(np) { if (!np?.walls || !np.levels?.length) return toast('That is not a KEYSTONE project'); cloudSave(); UNDER = []; P = norm(np); F.view = null; F.found = false; syncShow(); cur = P.levels[0].id; S = []; setTimeout(offerRebuild, 400); undoS = []; redoS = []; fitted = false; changed(); fitPlan(); toast('Opened ' + P.name) }
-$('#bNew').onclick = () => { cloudSave(); UNDER = []; P = norm(newProject('New project')); F.view = null; F.found = false; syncShow(); cur = 'L1'; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); setTool('rect'); toast('New project — draw a room to start') };
+function loadProject(np) { if (!np?.walls || !np.levels?.length) return toast('That is not a KEYSTONE project'); cloudSave(); UNDER = []; P = norm(np); F.view = null; F.found = false; F.lit = false; steelOff(); syncShow(); cur = P.levels[0].id; S = []; setTimeout(offerRebuild, 400); undoS = []; redoS = []; fitted = false; changed(); fitPlan(); toast('Opened ' + P.name) }
+$('#bNew').onclick = () => { cloudSave(); UNDER = []; P = norm(newProject('New project')); F.view = null; F.found = false; F.lit = false; steelOff(); syncShow(); cur = 'L1'; S = []; undoS = []; redoS = []; fitted = false; changed(); fitPlan(); setTool('rect'); toast('New project — draw a room to start') };
 $('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { loadProject(JSON.parse(await f.text())); closeModal() } catch (err) { toast('Could not read that file') } };
 const OK_EXT = /\.(gif|png|jpe?g|webp|txt|json|md|docx|pptx|csv|html|svg|pdf|xlsx|zip)$/i;
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })();
@@ -1221,6 +1234,7 @@ function dxfPrims() {
   }
   if (F.found) { const FD = foundations(P); for (const t of FD.strips) { const h = t.fw / 2, nx = -t.uy * h, ny = t.ux * h; out.push({ t: 'poly', layer: 'S-FOOT', lt: 'hidden', closed: true, pts: [[t.ax + nx, t.ay + ny], [t.bx + nx, t.by + ny], [t.bx - nx, t.by - ny], [t.ax - nx, t.ay - ny]] }) }
     for (const p of FD.pads) { const h = p.pw / 2; out.push({ t: 'poly', layer: 'S-FOOT', lt: 'hidden', closed: true, pts: [[p.c.x - h, p.c.y - h], [p.c.x + h, p.c.y - h], [p.c.x + h, p.c.y + h], [p.c.x - h, p.c.y + h]] }); out.push({ t: 'text', layer: 'S-FOOT', x: p.c.x + h + 0.2, y: p.c.y - h - 0.1, h: 0.2, s: p.mark, rot: 0 }) } }
+  if (!F.found) for (const q of P.fix) if (q.lv === cur && (!ABOVE.has(q.k) || F.lit)) out.push({ t: 'poly', layer: ABOVE.has(q.k) ? 'E-LITE' : 'A-FIXT', closed: true, pts: fixPts(q) });
   for (const c of P.columns) if (c.lv === cur) out.push({ t: 'poly', layer: 'S-COLS', closed: true, pts: [[c.x - c.s / 2, c.y - c.s / 2], [c.x + c.s / 2, c.y - c.s / 2], [c.x + c.s / 2, c.y + c.s / 2], [c.x - c.s / 2, c.y + c.s / 2]] });
   const item = d => {
     switch (d.k) {
@@ -1242,7 +1256,7 @@ function dxfPrims() {
 function exportDXF() {
   if (F.view) return toast('DXF export works on the storeys and foundations. Print this view to PDF instead');
   const prims = dxfPrims(); if (!prims.length) return toast('Nothing on this storey to export');
-  const layers = [...P.layers, { name: 'A-WALL', color: '#ffffff' }, { name: 'A-DOOR', color: '#ff7f00' }, { name: 'A-GLAZ', color: '#00ffff' }, { name: 'S-COLS', color: '#0000ff' }, { name: 'S-FOOT', color: '#808080' }];
+  const layers = [...P.layers, { name: 'A-WALL', color: '#ffffff' }, { name: 'A-DOOR', color: '#ff7f00' }, { name: 'A-FIXT', color: '#7c9cc4' }, { name: 'E-LITE', color: '#ffff00' }, { name: 'A-GLAZ', color: '#00ffff' }, { name: 'S-COLS', color: '#0000ff' }, { name: 'S-FOOT', color: '#808080' }];
   giveFile(fname(' - ' + level(P, cur).name + '.dxf'), toDXF(prims, layers), 'application/dxf');
 }
 const UNITS = { 1: [0.0254, 'inches'], 2: [0.3048, 'feet'], 4: [0.001, 'millimetres'], 5: [0.01, 'centimetres'], 6: [1, 'metres'] };
@@ -1311,7 +1325,7 @@ function openOutput() {
     <div class="g2">${sel('pp', 'Paper', Object.keys(PAPER).map(k => [k, k]), dflt('plotPaper', 'A3'))}${sel('po', 'Orientation', [['l', 'Landscape'], ['p', 'Portrait']], dflt('plotOrient', 'l'))}</div>
     <div class="g2">${sel('ps', 'Scale', [['0', 'Fit to paper'], ['20', '1:20'], ['50', '1:50'], ['100', '1:100'], ['200', '1:200'], ['500', '1:500'], ['1000', '1:1000']], dflt('plotScale', '0'))}${sel('pa', 'What to print', [['ext', 'Whole storey'], ['view', 'What is on screen']], 'ext')}</div>
     ${sel('pm', 'Colours', [['1', 'Black and white'], ['0', 'Colour']], '1')}
-    <label class="f">Drawing title<input id="pt" value="${esc(F.view ? viewName() : F.found ? 'Foundation plan' : level(P, cur).name + ' plan')}"></label>
+    <label class="f">Drawing title<input id="pt" value="${esc(F.view ? viewName() : F.found ? 'Foundation plan' : F.lit ? 'Lighting plan' : level(P, cur).name + ' plan')}"></label>
     <div class="g2"><label class="f">Drawn by<input id="pd" value="${esc(dflt('drawnBy', ''))}"></label><label class="f">Sheet no.<input id="pn" value="${esc(dflt('sheetNo', 'A-101'))}"></label></div>
     <button class="b p" id="mPdf" style="width:100%">Make PDF</button>
     <h3 class="mh">DXF — for AutoCAD</h3><p class="note">Export sends this storey (walls, doors, windows, columns and all drawing items) as a DXF that AutoCAD opens. To bring an AutoCAD drawing in, save it as DXF in AutoCAD first (Save As → DXF); DWG files can't be read here.</p>
@@ -1325,6 +1339,33 @@ function openOutput() {
 $('#fDxf').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (/\.dwg$/i.test(f.name)) return toast('DWG files can\'t be read here — save it as DXF in AutoCAD first'); toast('Reading ' + f.name + '…'); importDXF(await f.text(), f.name) };
 document.querySelectorAll('[data-act=out]').forEach(b => b.onclick = openOutput);
 
+
+/* ---------------- steel ---------------- */
+const STC = { 'Column bases': '#b45309', Columns: '#dc2626', 'Wall footings': '#d97706', 'Ground beams': '#7c3aed', 'Block walls': '#2563eb', Lintels: '#0891b2', 'Roof beams': '#db2777', 'Roof slab': '#15803d', 'Upper floor slabs': '#15803d', 'Floor mesh': '#64748b' }, stHide = new Set(), stG = g => g.startsWith('Roof beams') ? 'Roof beams' : g, stM = new Map();
+const MG = new THREE.MeshStandardMaterial({ color: '#94a3b8', transparent: true, opacity: 0.09, depthWrite: false, roughness: 1, side: THREE.DoubleSide });
+function drawSteel(ci, lvs) { for (const m of [...grp.children]) { const k = m.userData.k; if (m.isMesh && !m.isInstancedMesh && ['wall', 'col', 'pave', 'slab', 'roof'].includes(k) && m.material !== M.sel) { m.material = MG; m.castShadow = false; m.receiveShadow = false; m.renderOrder = 2 } else if (m.material !== M.sel || m.isInstancedMesh) { m.traverse(o => { if (o.geometry) o.geometry.dispose() }); grp.remove(m) } }
+  const B = barsOf(P); if (!B) return; const top = v3s.cut && lvs[ci] ? lvs[ci].elev + lvs[ci].height - 0.02 : Infinity, by = new Map(), A = new THREE.Vector3(), Z = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), m = new THREE.Matrix4();
+  for (const s of B.segs) { const g = stG(s[7]); if (stHide.has(g) || (!v3s.roof && (g === 'Roof slab' || g === 'Roof beams')) || Math.min(s[1], s[4]) > top) continue; (by.get(g) || by.set(g, []).get(g)).push(s) }
+  const cyl = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true); for (const [g, L] of by) { const c = STC[g] || '#dc2626'; if (!stM.has(c)) stM.set(c, [new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, metalness: 0.2 }), new THREE.LineBasicMaterial({ color: c })]); const [mm, ml] = stM.get(c), I = new THREE.InstancedMesh(cyl.clone(), mm, L.length), pos = new Float32Array(L.length * 6);
+    L.forEach((s, i) => { A.set(s[3] - s[0], s[4] - s[1], s[5] - s[2]); const len = A.length() || 1e-6; q.setFromUnitVectors(Y, A.multiplyScalar(1 / len)); m.compose(Z.set((s[0] + s[3]) / 2, (s[1] + s[4]) / 2, (s[2] + s[5]) / 2), q, new THREE.Vector3(s[6] / 2000, len, s[6] / 2000)); I.setMatrixAt(i, m); pos.set(s.slice(0, 6), i * 6) }); I.userData = { k: 'bar' }; I.frustumCulled = false; grp.add(I);
+    // thin lines as well, so bars still show when the whole building is in view
+    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); const ls = new THREE.LineSegments(lg, ml); ls.userData = { k: 'bar' }; grp.add(ls) } cyl.dispose() }
+function steelOff() { v3s.steel = false; $('#b3steel')?.setAttribute('aria-pressed', false) }
+function setSteel(on) { if (on && walk) endWalk(); v3s.steel = on; $('#b3steel').setAttribute('aria-pressed', on); if (on) { if (brush.on) setPaint(false); S = []; if (F.view) F.view = null; if ($('#stage').classList.contains('plan')) $('[data-v=split]').click() } renderSide(); renderProps(); drawPlan(); rebuild3D() }
+function setSteelSize(k, v) { const b = barSpec(v), t = String(v).trim(), link = /Link|Tight|stripT|wall[VH]|roof|^pad$/.test(k) || /^b:.*:l$/.test(k); if (t && (!b || !!b.s !== link)) { toast(link ? 'Type a bar size and spacing, such as 10 @ 300' : 'Type how many and what size, such as 4 × 25'); return renderProps() }
+  const txt = !t ? '' : b.s ? b.d + ' @ ' + Math.round(b.s * 1000) : b.n + ' × ' + b.d; edit('Steel changed.', () => { const Q = P.steel ||= { beams: {} }; Q.mine = true; const m = /^b:(.*):([ml])$/.exec(k); if (m) ((Q.beams ||= {})[m[1]] ||= {})[m[2]] = txt; else if (txt) Q[k] = txt; else delete Q[k] }) }
+function steelProps() { const Q = P.steel, kg = v => v >= 1000 ? nf(v / 1000, 2) + ' t' : nf(v, 0) + ' kg';
+  if (!Q) return `<h3>Steel</h3><p class="note" style="margin-top:0">This project has no bar sizes yet. Start with usual sizes for a single-storey block building, then change them to the engineer's.</p><button class="b p" id="stTyp" style="width:100%">Put in usual sizes</button>`;
+  const B = barsOf(P), has = [...new Set([...B.rows.map(r => stG(r.g)), ...(B.mesh ? ['Floor mesh'] : [])])], bm = [...new Set([...P.pave.filter(a => a.kind === 'beam' && !a.ground).map(a => a.name)].filter(n => Q.beams?.[n]))], other = P.pave.some(a => a.kind === 'beam' && !a.ground && !Q.beams?.[a.name]), gb = P.pave.some(a => a.ground), F2 = (k, l, v) => field(l, 'st_' + k, v || '', { text: true, ph: 'none' });
+  const rows = STEEL_ROWS.filter(([k]) => (gb || !/^gb/.test(k)) && (other || !/^beam/.test(k)));
+  return `<h3>Steel</h3><p class="note" style="margin-top:0">${Q.typical && !Q.mine ? 'Usual sizes only, not an engineer\'s design. Change them to the sizes on the structural drawings.' : Q.from?.length ? 'Bar sizes read from sheet' + (Q.from.length > 1 ? 's ' : ' ') + Q.from.join(', ') + (Q.mine ? ', with your changes' : '') + '.' : 'Bar sizes you put in.'}</p>
+  <h3>Show</h3><div class="tree">${has.map(g => `<div data-stg="${esc(g)}" style="opacity:${stHide.has(g) ? 0.45 : 1}"><span><i style="display:inline-block;width:11px;height:11px;border-radius:3px;background:${STC[g] || '#dc2626'};margin-right:7px"></i>${esc(g)}</span><span class="mono">${stHide.has(g) ? 'off' : 'on'}</span></div>`).join('')}</div>
+  <h3>Total</h3><div class="qty"><span>All bars</span><b>${kg(B.kg)}</b>${Object.entries(B.size).sort((a, b) => a[0] - b[0]).map(([d, z]) => `<span>${d} mm bars, ${nf(z.len, 0)} m</span><b>${kg(z.kg)}</b>`).join('')}${B.mesh ? `<span>Mesh in floors${/\d/.test(Q.mesh) ? ' (' + esc(Q.mesh) + ')' : ''}</span><b>${nf(B.mesh, 0)} m²</b>` : ''}</div><p class="note">Laps and cutting waste are not added.</p><button class="b" id="stCsv" style="width:100%">Save steel schedule (CSV)</button>
+  <h3>Schedule</h3><div class="qty">${B.rows.map(r => `<span>${esc(r.g)}: ${esc(r.use.toLowerCase())}, ${r.d} mm, ${nf(r.n, 0)} no.</span><b>${kg(r.kg)}</b>`).join('')}</div>
+  <h3>Bar sizes</h3>${rows.map(([k, l]) => F2(k, l, Q[k])).join('')}${bm.map(n => F2('b:' + n + ':m', n + ' bars', Q.beams[n].m) + F2('b:' + n + ':l', n + ' links', Q.beams[n].l)).join('')}` }
+function bindSteel() { if ($('#stTyp')) $('#stTyp').onclick = () => edit('Usual steel sizes put in.', () => P.steel = JSON.parse(JSON.stringify(TYPICAL)));
+  document.querySelectorAll('[data-stg]').forEach(d => d.onclick = () => { const g = d.dataset.stg; stHide.has(g) ? stHide.delete(g) : stHide.add(g); renderProps(); rebuild3D() });
+  if ($('#stCsv')) $('#stCsv').onclick = () => { const B = barsOf(P), q = v => '"' + String(v).replace(/"/g, '""') + '"', n = v => v.toFixed(2); giveFile(P.name.replace(/[^\w -]/g, '') + ' - steel schedule.csv', '\ufeff' + [['Member', 'Bars', 'Size (mm)', 'Number', 'Average length (m)', 'Total length (m)', 'Weight (kg)'].map(q).join(','), ...B.rows.map(r => [q(r.g), q(r.use), r.d, r.n, n(r.len / r.n), n(r.len), n(r.kg)].join(',')), [q('Total'), '', '', '', '', n(B.rows.reduce((s, r) => s + r.len, 0)), n(B.kg)].join(','), ...(B.mesh ? [[q('Floor mesh ' + P.steel.mesh + ' (m2)'), '', '', '', '', n(B.mesh), ''].join(',')] : []), q('Laps and cutting waste are not added.')].join('\r\n'), 'text/csv') } }
 
 /* ---------------- paving and ramps (open concrete areas) ---------------- */
 const rampSlope = a => { const run = D((a.pts[2][0] + a.pts[3][0] - a.pts[0][0] - a.pts[1][0]) / 2, (a.pts[2][1] + a.pts[3][1] - a.pts[0][1] - a.pts[1][1]) / 2), rise = Math.abs(a.high - a.low); return { run, rise, n: rise > 0.001 ? run / rise : 0 } };
@@ -1352,9 +1393,14 @@ function drawPave() {
 const wind = r => r.reduce((s, [x, y], i) => { const [x2, y2] = r[(i + 1) % r.length]; return s + x * y2 - x2 * y }, 0) > 0;
 const holeIn = a => { const h = a.hole.map(p => new THREE.Vector2(p[0], -p[1])); return new THREE.Path(wind(a.hole) === wind(a.pts) ? h.reverse() : h) };
 function fixMeshes(add, lvs, ci) {
-  const corr = P.pave.filter(a => a.kind === 'paving');
+  const corr = P.pave.filter(a => a.kind === 'paving'), CE = ceilingsOf(P), up = walk || (v3s.roof && !v3s.cut), topLv = [...P.levels].sort((a, b) => b.elev - a.elev)[0];
+  // what a light or fan hangs from: the hung ceiling if there is one over it, else the slab
+  const over = (q, lv) => { const c = lv === topLv && CE.find(c => inPoly(q, c.pts) && !c.holes.some(h => inPoly(q, h))), r = P.pave.find(a => a.kind === 'roof' && a.lv === lv.id); return c ? c.z0 : lv.elev + (r ? r.base : lv.height) };
+  const many = { light: [], lamp: [], fan: [] }; for (const q of P.fix) if (many[q.k] && up) { const i = lvs.findIndex(l => l.id === q.lv); if (i >= 0) many[q.k].push([q, over(q, lvs[i])]) } hang(many);
   for (const q of P.fix) { const i = lvs.findIndex(l => l.id === q.lv); if (i < 0 || (v3s.cut && !walk && i > ci)) continue; const b = lvs[i].elev, sel = isSel('fix', q.id), ud = { k: 'fix', id: q.id }, ry = -q.r * Math.PI / 2, mt = m => sel ? M.sel : q.pc ? paintM(m, 'x', q.pc) : m;
     const bx = (a, o, w, d, z0, z1, m) => { const [x, y] = fixAt(q, a, o); return add(new THREE.BoxGeometry(d, z1 - z0, w), mt(m), x, b + (z0 + z1) / 2, y, ry, ud) }, egg = (o, ra, ro, z0, z1, m, k = 1) => { const [x, y] = fixAt(q, 0, o), g = new THREE.CylinderGeometry(1, k, 1, 28); g.scale(ro, z1 - z0, ra); return add(g, mt(m), x, b + (z0 + z1) / 2, y, ry, ud) };
+    if (ABOVE.has(q.k)) continue;
+    if (q.k === 'shower') { const w = q.w, d = q.d; bx(0, d / 2, w, d, 0, 0.03, M.china); bx(0, d - 0.05, w, 0.1, 0, 0.1, M.stone); bx(0, 0.006, w, 0.012, 0.03, 2, M.china); bx(0, 0.03, 0.03, 0.03, 1, 2.05, M.frame); bx(0, 0.14, 0.025, 0.24, 2.03, 2.055, M.frame); bx(0, 0.25, 0.16, 0.16, 1.99, 2.03, M.frame); bx(0, 0.05, 0.16, 0.07, 1.02, 1.1, M.frame); bx(0, d / 2, 0.1, 0.1, 0.03, 0.035, M.bowl); continue }
     if (q.k === 'wc') { const d = q.d; bx(0, 0.1, 0.46, 0.19, 0.36, 0.72, M.china); bx(0, 0.1, 0.49, 0.22, 0.72, 0.76, M.china); egg(d * 0.62, 0.185, d * 0.35, 0.2, 0.39, M.china, 0.62); egg(d * 0.55, 0.12, d * 0.27, 0, 0.21, M.china, 1.05); egg(d * 0.62, 0.195, d * 0.37, 0.39, 0.425, M.china); continue }
     if (q.k === 'board') { bx(0, 0.02, q.w, 0.04, 0.9, 2.1, M.frame); bx(0, 0.035, q.w - 0.08, 0.03, 0.94, 2.06, M.wboard); bx(0, 0.06, q.w * 0.6, 0.08, 0.88, 0.9, M.frame); continue }
     if (q.k === 'step') { const [x, y] = [q.x, q.y], on = corr.find(a => a.lv === q.lv && inPoly({ x, y }, a.pts) && !(a.hole && inPoly({ x, y }, a.hole))), lo = on ? on.top : foundSet(P).gl; if (lo < -0.05) bx(0, q.d / 2, q.w, q.d, lo, lo / 2, M.pave); continue }
@@ -1365,6 +1411,14 @@ function fixMeshes(add, lvs, ci) {
     bx(0, (q.d - 0.03) / 2, q.w, q.d - 0.03, 0.08, q.h - 0.04, M.unit); bx(0, (q.d - 0.08) / 2, q.w, q.d - 0.08, 0, 0.08, M.frame); bx(0, q.d / 2, q.w, q.d, q.h - 0.04, q.h, M.top); { const n = Math.max(1, Math.round(q.w / 0.6)); for (let i = 1; i < n; i++) bx(-q.w / 2 + q.w * i / n, q.d - 0.028, 0.008, 0.006, 0.1, q.h - 0.06, M.frame) }
     for (const v of q.n || []) { const a = fixAl(q, v), r = Math.min(0.19, q.w / 2 - 0.05); bx(a, q.d * 0.53, r * 2, q.d * 0.62, q.h - 0.02, q.h + 0.006, M.china); bx(a, q.d * 0.53, r * 2 - 0.05, q.d * 0.62 - 0.05, q.h, q.h + 0.009, M.bowl); bx(a, q.d * 0.14, 0.025, 0.025, q.h, q.h + 0.18, M.frame); bx(a, q.d * 0.14 + 0.06, 0.02, 0.14, q.h + 0.165, q.h + 0.185, M.frame) }
     if (q.hob != null) { bx(fixAl(q, q.hob), q.d / 2, 0.6, q.d - 0.04, 0.02, q.h + 0.01, M.frame); for (const i of [-1, 1]) for (const j of [-1, 1]) bx(fixAl(q, q.hob) + i * 0.15, q.d / 2 + j * 0.13, 0.15, 0.15, q.h + 0.01, q.h + 0.02, M.bowl) } } }
+const M_LIT = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fff7df', emissiveIntensity: 0.9, roughness: 0.6 });
+// lights and fans, many of each drawn together so a whole school of them stays quick
+function hang(many) { const mx = new THREE.Matrix4(), rot = new THREE.Matrix4(), put = (geo, mat, list, k) => { if (!list.length) return; const m = new THREE.InstancedMesh(geo, mat, list.length); list.forEach((l, i) => m.setMatrixAt(i, l)); m.receiveShadow = true; m.userData = { k: 'up', kind: k }; grp.add(m) };
+  const at = (x, y, z, ry = 0, sx = 1, sy = 1, sz = 1) => mx.makeTranslation(x, y, z).multiply(rot.makeRotationY(ry)).clone().scale(new THREE.Vector3(sx, sy, sz)), B = new THREE.BoxGeometry(1, 1, 1);
+  put(B, M.frame, many.light.map(([q, z]) => at(q.x, z - 0.03, q.y, 0, q.r % 2 ? q.w : q.d, 0.06, q.r % 2 ? q.d : q.w)), 'light'); put(B, M_LIT, many.light.map(([q, z]) => at(q.x, z - 0.064, q.y, 0, (q.r % 2 ? q.w : q.d) - 0.06, 0.012, (q.r % 2 ? q.d : q.w) - 0.06)), 'light');
+  put(new THREE.CylinderGeometry(1, 1, 1, 24), M.frame, many.lamp.map(([q, z]) => at(q.x, z - 0.015, q.y, 0, 0.16, 0.03, 0.16)), 'lamp'); put(new THREE.SphereGeometry(1, 20, 8, 0, PI2, Math.PI / 2, Math.PI / 2), M_LIT, many.lamp.map(([q, z]) => at(q.x, z - 0.03, q.y, 0, 0.14, 0.08, 0.14)), 'lamp');
+  const cyl = new THREE.CylinderGeometry(1, 1, 1, 20), F3 = many.fan; put(cyl, M.frame, F3.flatMap(([q, z]) => [at(q.x, z - 0.02, q.y, 0, 0.07, 0.04, 0.07), at(q.x, z - 0.16, q.y, 0, 0.013, 0.26, 0.013), at(q.x, z - 0.33, q.y, 0, 0.13, 0.1, 0.13)]), 'fan'); put(new THREE.SphereGeometry(1, 20, 8, 0, PI2, Math.PI / 2, Math.PI / 2), M_LIT, F3.map(([q, z]) => at(q.x, z - 0.38, q.y, 0, 0.09, 0.07, 0.09)), 'fan');
+  put(B, M.unit, F3.flatMap(([q, z]) => Array.from({ length: q.blades || 5 }, (_, i) => { const t = (q.a || 0) + i * PI2 / (q.blades || 5), r = q.w / 2, m = 0.11 + (r - 0.11) / 2; return at(q.x + Math.cos(t) * m, z - 0.33, q.y + Math.sin(t) * m, -t, r - 0.11, 0.01, 0.13) })), 'fan') }
 const railAt = a => Array.from({ length: a.bars || 3 }, (_, i) => (i + 1) / (a.bars || 3)); // heights of the pipes in a handrail
 function paveMeshes(add, base) { const ceil = inkOf('ceil') || '#e9e9e6';
   for (const a of P.pave) { const lv = level(P, a.lv); if (!lv || (F.found && !(a.kind === 'beam' && a.ground)) || (!F.found && a.ground)) continue; const b = lv.elev, mat = isSel('pave', a.id) ? M.sel : paintM(M.pave, 'pave', a.pc), t = a.t || 0.15;
@@ -1441,7 +1495,7 @@ function click3(rc) { const hit = rc.intersectObjects(grp.children, true).find(h
 
 /* ---------------- walking inside ---------------- */
 const WK = new Set();
-function startWalk() { if (!R) return toast('The 3D view could not start on this device'); if (!P.walls.length) return toast('Draw or import a building first'); if (F.found || F.view) { F.found = false; F.view = null; renderSide() } $('[data-v="3d"]').click(); S = []; const lv = P.walls.some(w => w.lv === cur) ? cur : P.walls[0].lv;
+function startWalk() { if (!R) return toast('The 3D view could not start on this device'); if (!P.walls.length) return toast('Draw or import a building first'); if (F.found || F.view || v3s.steel) { F.found = false; F.view = null; steelOff(); renderSide() } $('[data-v="3d"]').click(); S = []; const lv = P.walls.some(w => w.lv === cur) ? cur : P.walls[0].lv;
   walk = { keep: { p: camera.position.clone(), t: ctl.target.clone(), fov: camera.fov, near: camera.near, far: camera.far }, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, last: performance.now(), jx: 0, jy: 0, speed: 1 }; ctl.enabled = false; camera.fov = 68; camera.near = 0.06; camera.far = 600; camera.updateProjectionMatrix(); enterLevel(lv); $('#wk').hidden = false; $('#wkPad').hidden = !matchMedia('(pointer:coarse)').matches; $('#b3walk').setAttribute('aria-pressed', true); build3D(); log('W A S D or the arrow keys walk, drag to look round, click the floor to go there, Esc leaves.') }
 function enterLevel(lv) { lightRooms(true); walk.lv = lv; walk.bs = blocks(P, lv); walk.slabs = slabFor(P, lv); walk.rooms = roomsOf(P, lv); walk.route = tour(P, lv); walk.tour = null; const r = walk.route?.pts, w = P.walls.find(w => w.lv === lv); if (r?.length) { walk.x = r[0].x; walk.y = r[0].y; const q = r[1] || r[0]; walk.yaw = Math.atan2(q.y - r[0].y, q.x - r[0].x) } else { walk.x = w.x1; walk.y = w.y1 - 3; walk.yaw = Math.PI / 2 } walk.z = standing(P, lv, walk.x, walk.y, null, walk.slabs); walk.pitch = 0; const lvs = [...P.levels].sort((a, b) => a.elev - b.elev).filter(l => P.walls.some(w => w.lv === l.id)), s = $('#wkLv'); s.innerHTML = lvs.map(l => `<option value="${esc(l.id)}" ${l.id === lv ? 'selected' : ''}>${esc(l.name)}</option>`).join(''); s.hidden = lvs.length < 2; const len = r ? r.reduce((t, p, i) => i ? t + D(p.x - r[i - 1].x, p.y - r[i - 1].y) : 0, 0) + walk.route.rooms * 4 : 0; walk.len = len; $('#wkTour').disabled = !r; tourLabel() }
 const tourLabel = () => { const t = walk?.len ? Math.round(walk.len / 1.5 / walk.speed) : 0; $('#wkTour').textContent = walk?.tour ? 'Stop tour' : 'Play tour' + (t ? ' (' + (t > 90 ? Math.round(t / 60) + ' min' : t + ' s') + ')' : ''); $('#wkTour').setAttribute('aria-pressed', !!walk?.tour) };
@@ -1470,7 +1524,7 @@ $('#p2in').onclick = () => zoom2(1.4); $('#p2out').onclick = () => zoom2(1 / 1.4
 const vwRow = (v, name) => `<div class="lv" data-vw='${esc(JSON.stringify(v))}' aria-current="${!!F.view && JSON.stringify(F.view) === JSON.stringify(v)}"><b>${esc(name)}</b></div>`;
 const curSec = () => F.view?.t === 'sec' ? P.sections.find(q => q.id === F.view.id) : null;
 const viewName = () => F.view?.t === 'roof' ? 'Roof plan' : F.view?.t === 'el' ? SIDES[F.view.side][0] : curSec()?.name || 'Section';
-function setView(v) { F.view = v; F._v = null; S = []; if (v) { F.found = false; if (!$('#stage').classList.contains('plan')) $('[data-v=plan]').click(); setTool('select') } renderSide(); renderProps(); refresh(); fitPlan(); rebuild3D() }
+function setView(v) { F.view = v; if (v) F.lit = false; F._v = null; S = []; if (v) { F.found = false; if (!$('#stage').classList.contains('plan')) $('[data-v=plan]').click(); setTool('select') } renderSide(); renderProps(); refresh(); fitPlan(); rebuild3D() }
 function viewData() { if (F._v) return F._v; const v = F.view; if (!v) return null;
   if (v.t === 'roof') { const rs = P.pave.filter(a => a.kind === 'roof'), top = [...P.levels].sort((a, b) => b.elev - a.elev)[0], rects = rs.length || P.settings.roofSlab === false ? [] : slabFor(P, top.id), all = [...rs.flatMap(a => a.pts), ...rects.flatMap(r => [[r.x0, r.z0], [r.x1, r.z1]])]; if (!all.length) return null; const xs = all.map(p => p[0]), ys = all.map(p => p[1]); return F._v = { rs, rects, top, bb: [Math.min(...xs) - 3, Math.min(...ys) - 3, Math.max(...xs) + 3, Math.max(...ys) + 3] } }
   const q = v.t === 'el' ? elevation(P, v.side) : curSec(); if (!q) return null; return F._v = makeView(P, { ...q, cut: v.t === 'sec' }) }
@@ -1578,7 +1632,7 @@ function openLibrary() { const mine = libMine(), all = [...mine.map(i => ({ ...i
 document.querySelectorAll('[data-act=lib]').forEach(b => b.onclick = openLibrary);
 
 /* ---------------- the drawing kept with the project ---------------- */
-const IMPORT_V = 7; // raise when the reading of drawings improves: projects read by an older version are offered a rebuild
+const IMPORT_V = 8; // raise when the reading of drawings improves: projects read by an older version are offered a rebuild
 const pdfDB = () => new Promise((ok, no) => { const q = indexedDB.open('ks2-drawings', 1); q.onupgradeneeded = () => q.result.createObjectStore('pdf'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error) });
 async function pdfStore(mode, fn) { const db = await pdfDB(); try { return await new Promise((ok, no) => { const t = db.transaction('pdf', mode), q = fn(t.objectStore('pdf')); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error) }) } finally { db.close() } }
 async function keepDrawing(id, file) { try { await pdfStore('readwrite', s => s.put({ name: file.name, buf: file._buf }, id)); return true } catch (e) { console.warn('keep drawing', e); return false } }
@@ -1607,7 +1661,7 @@ async function rebuildWith(file) {
       for (const e of P.openings) if (swap.has(e.wall)) e.wall = swap.get(e.wall);
       P.openings = P.openings.filter(e => { const w = P.walls.find(w => w.id === e.wall); if (w) { const q = stood.get(e.id); if (q && base.get('o' + e.id)?.[2] !== hashOf(e) && q[3]) { const L = wallLen(w) || 1, t = ((q[1] - w.x1) * (w.x2 - w.x1) + (q[2] - w.y1) * (w.y2 - w.y1)) / L; if (t > 0 && t < L) e.off = r3(t) } return true } lost.push(e); return false });
       if (N.layers.some(l => l.id === 'rooms') && !P.layers.some(l => l.id === 'rooms')) P.layers.push(N.layers.find(l => l.id === 'rooms')); P.lib = N.lib || P.lib; P.settings.roofSlab = N.settings.roofSlab;
-      for (const k of ['ceilD', 'ceilT', 'hard']) if (P.settings[k] == null && N.settings[k] != null) P.settings[k] = N.settings[k]; for (const l of N.levels) if (!P.levels.some(q => q.id === l.id)) P.levels.push(l); P.src = { ...src, v: IMPORT_V, o: { ...src.o, levels: R.levels || src.o.levels }, under: B.under, base: rows } });
+      if (N.steel && !P.steel?.mine) P.steel = N.steel; for (const k of ['ceilD', 'ceilT', 'hard']) if (P.settings[k] == null && N.settings[k] != null) P.settings[k] = N.settings[k]; for (const l of N.levels) if (!P.levels.some(q => q.id === l.id)) P.levels.push(l); P.src = { ...src, v: IMPORT_V, o: { ...src.o, levels: R.levels || src.o.levels }, under: B.under, base: rows } });
     await keepDrawing(src.key || pid, file); UNDER = []; if (F.under) needUnder(); closeModal(); syncShow(); renderSide(); fitPlan(); toast('Rebuilt from the drawing.' + (kept ? ' ' + kept + ' thing' + (kept > 1 ? 's' : '') + ' you changed or added ' + (kept > 1 ? 'were' : 'was') + ' kept.' : '') + (lost.length ? ' ' + lost.length + ' opening' + (lost.length > 1 ? 's' : '') + ' had no wall to go on and were removed.' : '')); log('Press Ctrl+Z to go back to how it was before the rebuild.');
   } catch (e) { console.error(e); if (!stop) { $('#mcard').innerHTML = `<h2>Rebuild</h2><p>That did not work: ${esc(e.message || e)}</p><p class="note">Your project has not been changed.</p><button class="b" id="mClose" style="width:100%">Close</button>`; $('#mClose').onclick = closeModal } } }
 // offered once when a project was read by an older version
@@ -1707,6 +1761,7 @@ function fillFrom(B, lv, o, from) {
   if (o.roof) trimUnderBeams(lv, o.H);
   learnLib(B, o.fused, name);
   if (B.roof && o.roof) { pv({ kind: 'roof', name: 'Roof slab', pts: B.roof.pts, hole: B.roof.hole || undefined, ...(B.roof.falls ? { falls: B.roof.falls } : {}), base: o.H, t: B.roof.t || 0.15, up: B.roof.up || 0 }); P.settings.roofSlab = false }
+  if (B.steel) P.steel = JSON.parse(JSON.stringify(B.steel));
   if (B.ceiling && o.roof) { P.settings.ceilD = B.ceiling.d; P.settings.ceilT = B.ceiling.t }
   for (const f of B.foyers || []) pv({ kind: 'paving', name: f.name.charAt(0) + f.name.slice(1).toLowerCase(), pts: [[f.x0, f.z0], [f.x1, f.z0], [f.x1, f.z1], [f.x0, f.z1]].map(p => p.map(r3)), top: 0, t: P.settings.slabT || 0.15 });
   for (const A of B.areas || []) { const low = -o.G, rise = Math.min(B.corridor ?? A.rise, o.G), high = r3(low + rise);
@@ -1721,7 +1776,7 @@ function fillFrom(B, lv, o, from) {
 }
 async function buildFromImport(file, pdf, chosen, o) {
   const B = toProject(chosen, { areas: o.areas, fused: o.fused }), F0 = B.found || {}, FS = { ...(F0.fw ? { fw: F0.fw } : {}), ...(F0.fd ? { fd: F0.fd, pd: F0.pd } : {}), ...(F0.pw ? { pw: F0.pw } : {}), ...(F0.depth ? { depth: F0.depth } : {}) }, name = file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim();
-  if (o.to === 'new') { cloudSave(); P = norm(newProject(name || 'Imported drawings')); cur = P.levels[0].id; F.view = null; F.found = false; S = []; undoS = []; redoS = []; fitted = false;
+  if (o.to === 'new') { cloudSave(); P = norm(newProject(name || 'Imported drawings')); cur = P.levels[0].id; F.view = null; F.found = false; F.lit = false; S = []; undoS = []; redoS = []; fitted = false;
     if (B.found?.hard) P.settings.hard = B.found.hard; P.levels[0].height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fillFrom(B, cur, o, file.name); P.updated = Date.now(); changed() }
   else edit('Drawings imported.', () => { const lv = level(P, cur); lv.height = o.H; P.found = { ...(P.found || {}), ...FS, gl: -o.G }; fillFrom(B, cur, o, file.name) });
   // keep the drawing and how it was read, so it never has to be chosen again
@@ -1738,6 +1793,6 @@ $('#fPdf').onchange = e => { const f = e.target.files[0]; e.target.value = ''; i
 /* ---------------- start ---------------- */
 
 /* ---------------- start ---------------- */
-window.KS2 = { setView, get walk() { return walk }, startWalk, startTour, endWalk, paintHit, brush, get F() { return F }, rebuild: () => rebuildFromDrawing(), get mem() { return R && { ...R.info.memory, prog: R.info.programs.length, lost: R.getContext().isContextLost() } }, get P() { return P }, get g3() { return { ground: ground.visible, n: grp.children.length } }, get S() { return S }, set S(v) { S = v; afterSelect() }, toScreen: (x, y) => { const r = cv.getBoundingClientRect(), [a, b] = W2S(x, y); return [a + r.left, b + r.top] }, writeIFC: () => writeIFC(P), command, setTool, quantities: () => quantities(P), fitPlan };
+window.KS2 = { setView, look3: (a, b) => { camera.position.set(...a); ctl.target.set(...b); draw3(4) }, get walk() { return walk }, startWalk, startTour, endWalk, paintHit, brush, get F() { return F }, rebuild: () => rebuildFromDrawing(), get mem() { return R && { ...R.info.memory, prog: R.info.programs.length, lost: R.getContext().isContextLost() } }, get P() { return P }, get g3() { return { ground: ground.visible, n: grp.children.length } }, get S() { return S }, set S(v) { S = v; afterSelect() }, toScreen: (x, y) => { const r = cv.getBoundingClientRect(), [a, b] = W2S(x, y); return [a + r.left, b + r.top] }, writeIFC: () => writeIFC(P), command, setTool, quantities: () => quantities(P), fitPlan };
 $('#pname').value = P.name; renderSide(); renderProps(); setTool('select'); requestAnimationFrame(() => { sizePlan(); fitPlan(); size3(); build3D() });
 syncShow(); setTimeout(offerRebuild, 1200);

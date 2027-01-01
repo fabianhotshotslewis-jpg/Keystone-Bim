@@ -1,0 +1,19 @@
+// Made-up fans, lights, sockets and bar notes in other drawing styles.
+import { ceilingItems } from '../electrics.js'; import { readSteel, barSpec, barsOf, TYPICAL } from '../steel.js'; import { sampleProject } from '../model.js';
+let bad = 0; const ok = (n, c, x = '') => { console.log((c ? 'ok   ' : 'FAIL ') + n, c ? '' : x); if (!c) bad++ };
+const segs = [], L = (a, b, c, d, k = '#ff0000') => segs.push({ x0: a, y0: b, x1: c, y1: d, c: k, w: 1 }), ring = (x, y, r, n = 24, k) => { for (let i = 0; i < n; i++) { const a = i / n * 2 * Math.PI, b = (i + 1) / n * 2 * Math.PI; L(x + r * Math.cos(a), y + r * Math.sin(a), x + r * Math.cos(b), y + r * Math.sin(b), k) } }, box = (x, y, w, h) => { L(x - w / 2, y - h / 2, x + w / 2, y - h / 2); L(x + w / 2, y - h / 2, x + w / 2, y + h / 2); L(x + w / 2, y + h / 2, x - w / 2, y + h / 2); L(x - w / 2, y + h / 2, x - w / 2, y - h / 2) };
+const fan = (x, y, n, R, t0) => { ring(x, y, 0.12); for (let i = 0; i < n; i++) { const t = t0 + i * 2 * Math.PI / n, c = Math.cos(t), s = Math.sin(t), p = (r, k) => [x + c * r - s * k, y + s * r + c * k], q = [p(0.12, 0.05), p(R, 0.08), p(R, -0.08), p(0.12, -0.05)]; for (let j = 0; j < 3; j++) L(...q[j], ...q[j + 1]) } };
+fan(2, 2, 3, 0.6, 0.3); fan(5, 2, 4, 0.7, 0.8); fan(8, 2, 5, 0.5, 1); L(2, 2, 2.9, 3.1); // a cable from the first
+box(2, 5, 0.6, 0.6); L(1.7, 4.7, 2.3, 5.3); L(2.3, 4.7, 1.7, 5.3); box(5, 5, 0.3, 1.2); ring(5, 5, 0.1); box(8, 5, 1.2, 0.3); L(7.4, 4.85, 8.6, 5.15); L(8.6, 4.85, 7.4, 5.15);
+ring(2, 7.2, 0.12); L(2.12, 7.2, 3, 7.6); ring(5, 7.2, 0.11); L(4.8, 7.16, 5.4, 7.16); L(4.8, 7.24, 5.4, 7.24); box(8, 7, 0.9, 0.6);
+const W = [[0, 0, 10, 0], [10, 0, 10, 8], [10, 8, 0, 8], [0, 8, 0, 0]].map(([x1, y1, x2, y2]) => ({ x1, y1, x2, y2, t: 0.2 }));
+const it = ceilingItems({ segs }, x => x, y => y, { x0: 0, x1: 10, z0: 0, z1: 8 }, W), n = k => it.filter(q => q.k === k); ok('3 fans: 3, 4 and 5 blades', n('fan').map(f => f.blades).sort().join() === '3,4,5', JSON.stringify(n('fan'))); ok('3 light panels, table left out', n('light').length === 3, JSON.stringify(n('light'))); ok('1 round light, socket left out', n('lamp').length === 1, JSON.stringify(n('lamp')));
+ok('panel sizes', n('light').map(f => f.w + 'x' + f.d).sort().join() === '0.6x0.6,1.2x0.3,1.2x0.3', n('light').map(f => f.w + 'x' + f.d).join());
+const T = (s, x, y) => ({ s, x, y, w: s.length * 5, h: 9 });
+const A = readSteel([{ n: 1, role: 'other', items: [T('4Y16', 160, 100), T('R8-200', 160, 130), T('COLUMN C1', 40, 200), T('3Y12 BARS', 560, 100), T('Y10-250', 560, 125), T('WALL FOOTING', 430, 200), T('Y12 @ 150 BOTH WAYS', 900, 100), T('PAD FOOTING', 860, 200), T('A193 MESH', 300, 400)] }]);
+ok('British bar marks', A && A.col === '4 × 16' && A.colLink === '8 @ 200' && A.strip === '3 × 12' && A.stripT === '10 @ 250' && A.pad === '12 @ 150' && /A193/.test(A.mesh), JSON.stringify(A));
+ok('no notes, no steel', readSteel([{ n: 1, role: 'plan', items: [T('FLOOR PLAN', 1, 1), T('BEDROOM 12', 50, 50)] }]) === null);
+ok('typed sizes', JSON.stringify([barSpec('6#25'), barSpec('10 @ 300'), barSpec('4 no. 16 mm'), barSpec('T12-200'), barSpec('junk'), barSpec('4 x 17')]) === '[{"n":6,"d":25},{"d":10,"s":0.3},{"n":4,"d":16},{"d":12,"s":0.2},null,null]');
+const P = sampleProject(); P.steel = TYPICAL; const B = barsOf(P), r = (g, u) => B.rows.find(q => q.g === g && q.use === u); ok('4 columns have 16 bars', r('Columns', 'Main bars').n === 16); ok('roof, footings, walls and mesh all there', r('Roof slab', 'Bottom bars') && r('Wall footings', 'Bars along') && r('Block walls', 'Upright bars') && B.mesh > 60 && B.segs.every(s => s.slice(0, 7).every(Number.isFinite)));
+const roof = r('Roof slab', 'Bottom bars'), area = (9.14 + 0.2) * (7.32 + 0.2), want = area * 2 / 0.15; ok('roof bars add up by hand', Math.abs(roof.len / want - 1) < 0.04, roof.len + ' ' + want);
+console.log(bad ? bad + ' FAILED' : 'SERVICES AND STEEL ALL GOOD'); process.exit(bad ? 1 : 0);

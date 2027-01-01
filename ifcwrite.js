@@ -67,11 +67,11 @@ export function writeIFC(P) {
       }
     }
     for (const c of P.columns.filter(c => c.lv === lv.id)) {
-      const cpl = place(stPl, c.x, -c.y, 0);
-      inside.push(put(`IFCCOLUMN(${guid()},${oh},${str('Column ' + Math.round(c.s * 1000) + ' x ' + Math.round(c.s * 1000))},$,$,${cpl},${shape([box(c.s, c.s, lv.height, 0, 0, 0)])},$,.COLUMN.)`));
+      const low = lv === [...P.levels].sort((a, b) => a.elev - b.elev)[0] ? Math.max(0, -(P.found?.gl ?? 0.15)) : 0, cpl = place(stPl, c.x, -c.y, -low);
+      inside.push(put(`IFCCOLUMN(${guid()},${oh},${str('Column ' + Math.round(c.s * 1000) + ' x ' + Math.round(c.s * 1000))},$,$,${cpl},${shape([box(c.s, c.s, lv.height + low, 0, 0, 0)])},$,.COLUMN.)`));
     }
     // fittings as plain boxes of the right size, in the right place
-    for (const q of (P.fix || []).filter(q => q.lv === lv.id && q.k !== 'step')) { const t = q.r % 2 ? [q.w, q.d] : [q.d, q.w], on = q.k === 'board', nm = { wc: 'Toilet', basin: 'Basin', counter: 'Counter', trough: 'Wash trough', urinal: 'Urinal', fridge: 'Freezer', board: 'White board', table: 'Table' }[q.k] || 'Fitting', sh = shape([on ? box(q.r % 2 ? q.w : 0.05, q.r % 2 ? 0.05 : q.w, 1.2, (q.r === 0 ? -1 : q.r === 2 ? 1 : 0) * (q.d - 0.05) / 2, (q.r === 1 ? 1 : q.r === 3 ? -1 : 0) * (q.d - 0.05) / 2, 0) : box(t[0], t[1], q.h, 0, 0, 0)]);
+    for (const q of (P.fix || []).filter(q => q.lv === lv.id && !['step', 'fan', 'light', 'lamp'].includes(q.k))) { const t = q.r % 2 ? [q.w, q.d] : [q.d, q.w], on = q.k === 'board', nm = { wc: 'Toilet', basin: 'Basin', counter: 'Counter', trough: 'Wash trough', urinal: 'Urinal', fridge: 'Freezer', board: 'White board', table: 'Table', shower: 'Shower' }[q.k] || 'Fitting', sh = shape([on ? box(q.r % 2 ? q.w : 0.05, q.r % 2 ? 0.05 : q.w, 1.2, (q.r === 0 ? -1 : q.r === 2 ? 1 : 0) * (q.d - 0.05) / 2, (q.r === 1 ? 1 : q.r === 3 ? -1 : 0) * (q.d - 0.05) / 2, 0) : box(t[0], t[1], q.k === 'shower' ? 0.1 : q.h, 0, 0, 0)]);
       inside.push(put(`IFCFURNISHINGELEMENT(${guid()},${oh},${str(nm)},$,$,${place(stPl, q.x, -q.y, on ? 0.9 : 0)},${sh},$)`)) }
     // paving (open concrete areas) and ramps; plan y runs down the screen, IFC y runs north
     const poly = ps => put(`IFCPOLYLINE((${[...ps, ps[0]].map(p => pt(p[0], -p[1])).join(',')}))`);
