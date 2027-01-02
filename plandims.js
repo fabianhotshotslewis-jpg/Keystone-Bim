@@ -5,7 +5,7 @@ const D = Math.hypot, uniq = (l, g = 0.015) => l.sort((a, b) => a - b).filter((v
 const ROW = 0.72, FIRST = 1.3;
 const flat = P2 => P2.flatMap(a => a.pts), lim = ps => ps.length ? [Math.min(...ps.map(p => p[0])), Math.min(...ps.map(p => p[1])), Math.max(...ps.map(p => p[0])), Math.max(...ps.map(p => p[1]))] : null;
 // walls square to the page, with their faces; h: runs across the page
-const wallsIn = (P, lv) => extendedWalls(P, lv).filter(e => !e.w.inv && !(e.w.h && e.w.h < 1.5) && e.len > 0.1).map(e => { const h = Math.abs(e.uy) < 0.02, v = Math.abs(e.ux) < 0.02; return h || v ? { e, h, a: Math.min(h ? e.ax : e.ay, h ? e.bx : e.by), b: Math.max(h ? e.ax : e.ay, h ? e.bx : e.by), c: h ? e.ay : e.ax, t: e.w.t } : null }).filter(Boolean);
+export const wallsIn = (P, lv) => extendedWalls(P, lv).filter(e => !e.w.inv && !(e.w.h && e.w.h < 1.5) && e.len > 0.1).map(e => { const h = Math.abs(e.uy) < 0.02, v = Math.abs(e.ux) < 0.02; return h || v ? { e, h, a: Math.min(h ? e.ax : e.ay, h ? e.bx : e.by), b: Math.max(h ? e.ax : e.ay, h ? e.bx : e.by), c: h ? e.ay : e.ax, t: e.w.t } : null }).filter(Boolean);
 
 // where a wall starts and stops on one of its faces: at the face of the wall it meets there, or its own outside corner
 function faceEnds(W, w, n) { let lo = w.a, hi = w.b; for (const q of W) { if (q.h === w.h || q.a > w.c + n * 0.35 || q.b < w.c + n * 0.35) continue; if (Math.abs(q.c - w.a) < q.t / 2 + 0.06) lo = Math.max(lo, q.c + q.t / 2); if (Math.abs(q.c - w.b) < q.t / 2 + 0.06) hi = Math.min(hi, q.c - q.t / 2) } return [lo, hi] }
