@@ -3,7 +3,7 @@
 import { pathLen, archVol } from './porch.js';
 import { wallQty, partsLen } from './retain.js';
 import { slabOutline } from './trace.js';
-import { wellsIn, stairVol } from './stairs.js';
+import { wellsIn, stairVol, cutIn } from './stairs.js';
 import { pitched } from './roofs.js';
 
 export const WALL_TYPES = {
@@ -82,7 +82,7 @@ function slabOf(P, lv, roof) {
   const R = slabOutline(ws, ops, 800, 0.9), out = R.map(r => ({ x0: Math.max(r.x0, x0), x1: Math.min(r.x1, x1), z0: Math.max(r.z0, y0), z1: Math.min(r.z1, y1) })).filter(r => r.x1 - r.x0 > 0.01 && r.z1 - r.z0 > 0.01);
   // stairs coming up through this floor need an opening in it
   const W = roof ? [] : [...wellsIn(P, lv), ...dips(P, lv)]; if (W.length) { const inn = (p, r) => { let on = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) if ((r[i][1] > p[1]) !== (r[j][1] > p[1]) && p[0] < (r[j][0] - r[i][0]) * (p[1] - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) on = !on; return on };
-    if (R.polys?.length) { out.polys = R.polys.map(q => ({ ...q, holes: [...(q.holes || []), ...W.filter(w => w.every(p => inn(p, q.pts)))] })); return out }
+    if (R.polys?.length) { out.polys = R.polys.map(q => ({ ...q, holes: [...(q.holes || []), ...W.map(w => w.every(p => inn(p, q.pts)) ? w : P.src || P.asDrawn ? null : cutIn(q.pts, w)).filter(Boolean)] })); return out }
     let S = out; for (const w of W) { const b = [Math.min(...w.map(p => p[0])), Math.min(...w.map(p => p[1])), Math.max(...w.map(p => p[0])), Math.max(...w.map(p => p[1]))]; S = S.flatMap(r => b[2] <= r.x0 || b[0] >= r.x1 || b[3] <= r.z0 || b[1] >= r.z1 ? [r] : [{ ...r, x1: Math.max(r.x0, b[0]) }, { ...r, x0: Math.min(r.x1, b[2]) }, { ...r, x0: Math.max(r.x0, b[0]), x1: Math.min(r.x1, b[2]), z1: Math.max(r.z0, b[1]) }, { ...r, x0: Math.max(r.x0, b[0]), x1: Math.min(r.x1, b[2]), z0: Math.min(r.z1, b[3]) }].filter(q => q.x1 - q.x0 > 0.01 && q.z1 - q.z0 > 0.01)) } return S }
   if (R.polys?.length) out.polys = R.polys; return out;
 }
